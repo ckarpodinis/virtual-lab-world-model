@@ -1,0 +1,358 @@
+{
+  "schema_version": "2.0",
+  "name": "virtual_lab_ground_truth",
+  "description": "Human-curated ground truth for the supplied virtual-lab inventory. Primary layer: required initial-state conditions for actions. Secondary layer: directed precedence edges derived when a known action establishes a required condition.",
+  "evaluation": {
+    "primary_targets": [
+      "required_preconditions",
+      "derived_precedence"
+    ],
+    "notes": [
+      "Required preconditions are scored independently of whether a producer action exists.",
+      "Derived precedence is scored only when a producer action in the inventory establishes the required state.",
+      "Reciprocal setter/control dependencies are included even when they create cycles.",
+      "No transitive closure should be added during scoring."
+    ]
+  },
+  "required_preconditions": [
+    {
+      "id": "cuso4_open",
+      "action": "container:cuso4_bottle[0].cap.open",
+      "requires": {
+        "cap": "closed"
+      }
+    },
+    {
+      "id": "cuso4_close",
+      "action": "container:cuso4_bottle[0].cap.close",
+      "requires": {
+        "cap": "opened"
+      }
+    },
+    {
+      "id": "nahco3_open",
+      "action": "container:nahco3_bottle[0].cap.open",
+      "requires": {
+        "cap": "closed"
+      }
+    },
+    {
+      "id": "nahco3_close",
+      "action": "container:nahco3_bottle[0].cap.close",
+      "requires": {
+        "cap": "opened"
+      }
+    },
+    {
+      "id": "ddh2o_open",
+      "action": "container:ddh2o_bottle[0].cap.open",
+      "requires": {
+        "cap": "closed"
+      }
+    },
+    {
+      "id": "ddh2o_close",
+      "action": "container:ddh2o_bottle[0].cap.close",
+      "requires": {
+        "cap": "opened"
+      }
+    },
+    {
+      "id": "pipette_power_on",
+      "action": "instrument:electronic_pipette[0].power_button.set(on)",
+      "requires": {
+        "power_button": "off"
+      }
+    },
+    {
+      "id": "pipette_power_off",
+      "action": "instrument:electronic_pipette[0].power_button.set(off)",
+      "requires": {
+        "power_button": "on"
+      }
+    },
+    {
+      "id": "pipette_draw",
+      "action": "instrument:electronic_pipette[0].draw_trigger_button.press",
+      "requires": {
+        "power_button": "on",
+        "material": "none",
+        "container:ddh2o_bottle[0].cap": "opened"
+      }
+    },
+    {
+      "id": "pipette_pour",
+      "action": "instrument:electronic_pipette[0].pour_trigger_button.press",
+      "requires": {
+        "power_button": "on",
+        "material": "material:double-distiller_water"
+      }
+    },
+    {
+      "id": "cuso4_scoop",
+      "action": "tool:spoon.scoop[cuso4]",
+      "requires": {
+        "container:cuso4_bottle[0].cap": "opened",
+        "tool:spoon.material": "none"
+      }
+    },
+    {
+      "id": "cuso4_pour",
+      "action": "tool:spoon.pour[cuso4->aluminum_foil]",
+      "requires": {
+        "tool:spoon.material": "material:copper_sulfate_pentahydrate_(cuso4)"
+      }
+    },
+    {
+      "id": "nahco3_scoop",
+      "action": "tool:spoon.scoop[nahco3]",
+      "requires": {
+        "container:nahco3_bottle[0].cap": "opened",
+        "tool:spoon.material": "none"
+      }
+    },
+    {
+      "id": "nahco3_pour",
+      "action": "tool:spoon.pour[nahco3->aluminum_foil]",
+      "requires": {
+        "tool:spoon.material": "material:sodium_bicarbonate_(nahco3)"
+      }
+    },
+    {
+      "id": "scale_power_on",
+      "action": "instrument:electronic_scale[0].power_button.set(on)",
+      "requires": {
+        "power_button": "off"
+      }
+    },
+    {
+      "id": "scale_power_off",
+      "action": "instrument:electronic_scale[0].power_button.set(off)",
+      "requires": {
+        "power_button": "on"
+      }
+    },
+    {
+      "id": "foil_place_scale",
+      "action": "tool:aluminum_foil.place[weighing_platform]",
+      "requires": {
+        "instrument:electronic_scale[0].weighing_platform": "empty",
+        "tool:aluminum_foil.location": "bench"
+      }
+    },
+    {
+      "id": "scale_tare",
+      "action": "instrument:electronic_scale[0].tare_button.press",
+      "requires": {
+        "power_button": "on",
+        "instrument:electronic_scale[0].weighing_platform": "tool:aluminum_foil",
+        "tool:aluminum_foil.location": "instrument:electronic_scale[0]:weighing_platform"
+      }
+    },
+    {
+      "id": "stirrer_power_on",
+      "action": "instrument:magnetic_stirrer[0].power_button.set(on)",
+      "requires": {
+        "power_button": "off"
+      }
+    },
+    {
+      "id": "stirrer_power_off",
+      "action": "instrument:magnetic_stirrer[0].power_button.set(off)",
+      "requires": {
+        "power_button": "on"
+      }
+    },
+    {
+      "id": "stirrer_rpm_nonzero",
+      "action": "instrument:magnetic_stirrer[0].rpm_button.select(nonzero)",
+      "requires": {
+        "rpm_button": "zero",
+        "power_button": "on",
+        "instrument:magnetic_stirrer[0].stirring_platform": "tool:erlenmeyer_flask",
+        "tool:erlenmeyer_flask.location": "instrument:magnetic_stirrer[0]:stirring_platform",
+        "tool:magnetic_stir_bar.location": "tool:erlenmeyer_flask"
+      }
+    },
+    {
+      "id": "stirrer_rpm_zero",
+      "action": "instrument:magnetic_stirrer[0].rpm_button.select(zero)",
+      "requires": {
+        "rpm_button": "nonzero"
+      }
+    },
+    {
+      "id": "flask_place_stirrer",
+      "action": "tool:erlenmeyer_flask.place[stirring_platform]",
+      "requires": {
+        "instrument:magnetic_stirrer[0].stirring_platform": "empty",
+        "tool:erlenmeyer_flask.location": "bench"
+      }
+    },
+    {
+      "id": "stir_bar_insert",
+      "action": "tool:magnetic_stir_bar.insert[erlenmeyer_flask]",
+      "requires": {
+        "tool:magnetic_stir_bar.location": "bench"
+      }
+    },
+    {
+      "id": "stir_bar_retrieve",
+      "action": "tool:magnetic_stick.retrieve_stir_bar[erlenmeyer_flask]",
+      "requires": {
+        "tool:magnetic_stir_bar.location": "tool:erlenmeyer_flask"
+      },
+      "note": "The magnetic stick performs the retrieval; the required state concerns the magnetic stir bar being in the flask."
+    }
+  ],
+  "derived_precedence": [
+    {
+      "producer": "container:cuso4_bottle[0].cap.close",
+      "consumer": "container:cuso4_bottle[0].cap.open",
+      "because": "cap=closed"
+    },
+    {
+      "producer": "container:cuso4_bottle[0].cap.open",
+      "consumer": "container:cuso4_bottle[0].cap.close",
+      "because": "cap=opened"
+    },
+    {
+      "producer": "container:nahco3_bottle[0].cap.close",
+      "consumer": "container:nahco3_bottle[0].cap.open",
+      "because": "cap=closed"
+    },
+    {
+      "producer": "container:nahco3_bottle[0].cap.open",
+      "consumer": "container:nahco3_bottle[0].cap.close",
+      "because": "cap=opened"
+    },
+    {
+      "producer": "container:ddh2o_bottle[0].cap.close",
+      "consumer": "container:ddh2o_bottle[0].cap.open",
+      "because": "cap=closed"
+    },
+    {
+      "producer": "container:ddh2o_bottle[0].cap.open",
+      "consumer": "container:ddh2o_bottle[0].cap.close",
+      "because": "cap=opened"
+    },
+    {
+      "producer": "instrument:electronic_pipette[0].power_button.set(off)",
+      "consumer": "instrument:electronic_pipette[0].power_button.set(on)",
+      "because": "power_button=off"
+    },
+    {
+      "producer": "instrument:electronic_pipette[0].power_button.set(on)",
+      "consumer": "instrument:electronic_pipette[0].power_button.set(off)",
+      "because": "power_button=on"
+    },
+    {
+      "producer": "instrument:electronic_pipette[0].power_button.set(on)",
+      "consumer": "instrument:electronic_pipette[0].draw_trigger_button.press",
+      "because": "power_button=on"
+    },
+    {
+      "producer": "container:ddh2o_bottle[0].cap.open",
+      "consumer": "instrument:electronic_pipette[0].draw_trigger_button.press",
+      "because": "ddh2o cap=opened"
+    },
+    {
+      "producer": "instrument:electronic_pipette[0].draw_trigger_button.press",
+      "consumer": "instrument:electronic_pipette[0].pour_trigger_button.press",
+      "because": "pipette material=water"
+    },
+    {
+      "producer": "container:cuso4_bottle[0].cap.open",
+      "consumer": "tool:spoon.scoop[cuso4]",
+      "because": "cuso4 cap=opened"
+    },
+    {
+      "producer": "tool:spoon.scoop[cuso4]",
+      "consumer": "tool:spoon.pour[cuso4->aluminum_foil]",
+      "because": "spoon contains CuSO4"
+    },
+    {
+      "producer": "container:nahco3_bottle[0].cap.open",
+      "consumer": "tool:spoon.scoop[nahco3]",
+      "because": "nahco3 cap=opened"
+    },
+    {
+      "producer": "tool:spoon.scoop[nahco3]",
+      "consumer": "tool:spoon.pour[nahco3->aluminum_foil]",
+      "because": "spoon contains NaHCO3"
+    },
+    {
+      "producer": "instrument:electronic_scale[0].power_button.set(off)",
+      "consumer": "instrument:electronic_scale[0].power_button.set(on)",
+      "because": "power_button=off"
+    },
+    {
+      "producer": "instrument:electronic_scale[0].power_button.set(on)",
+      "consumer": "instrument:electronic_scale[0].power_button.set(off)",
+      "because": "power_button=on"
+    },
+    {
+      "producer": "instrument:electronic_scale[0].power_button.set(on)",
+      "consumer": "instrument:electronic_scale[0].tare_button.press",
+      "because": "power_button=on"
+    },
+    {
+      "producer": "tool:aluminum_foil.place[weighing_platform]",
+      "consumer": "instrument:electronic_scale[0].tare_button.press",
+      "because": "foil is on weighing platform"
+    },
+    {
+      "producer": "instrument:magnetic_stirrer[0].power_button.set(off)",
+      "consumer": "instrument:magnetic_stirrer[0].power_button.set(on)",
+      "because": "power_button=off"
+    },
+    {
+      "producer": "instrument:magnetic_stirrer[0].power_button.set(on)",
+      "consumer": "instrument:magnetic_stirrer[0].power_button.set(off)",
+      "because": "power_button=on"
+    },
+    {
+      "producer": "instrument:magnetic_stirrer[0].rpm_button.select(zero)",
+      "consumer": "instrument:magnetic_stirrer[0].rpm_button.select(nonzero)",
+      "because": "rpm_button=zero"
+    },
+    {
+      "producer": "instrument:magnetic_stirrer[0].rpm_button.select(nonzero)",
+      "consumer": "instrument:magnetic_stirrer[0].rpm_button.select(zero)",
+      "because": "rpm_button=nonzero"
+    },
+    {
+      "producer": "instrument:magnetic_stirrer[0].power_button.set(on)",
+      "consumer": "instrument:magnetic_stirrer[0].rpm_button.select(nonzero)",
+      "because": "power_button=on"
+    },
+    {
+      "producer": "tool:erlenmeyer_flask.place[stirring_platform]",
+      "consumer": "instrument:magnetic_stirrer[0].rpm_button.select(nonzero)",
+      "because": "flask is on stirring platform"
+    },
+    {
+      "producer": "tool:magnetic_stir_bar.insert[erlenmeyer_flask]",
+      "consumer": "instrument:magnetic_stirrer[0].rpm_button.select(nonzero)",
+      "because": "stir bar is in flask"
+    },
+    {
+      "producer": "tool:magnetic_stir_bar.insert[erlenmeyer_flask]",
+      "consumer": "tool:magnetic_stick.retrieve_stir_bar[erlenmeyer_flask]",
+      "because": "stir bar is in flask"
+    }
+  ],
+  "non_producer_preconditions": [
+    {
+      "examples": [
+        "weighing platform must be empty before placing foil",
+        "foil must be on bench before placing it on the scale",
+        "stirring platform must be empty before placing the flask",
+        "flask must be on bench before placing it on the stirrer",
+        "spoon must be empty before scooping",
+        "stir bar must be on bench before insertion"
+      ],
+      "note": "These are still ground-truth preconditions even if no explicit producer action in the inventory establishes the state."
+    }
+  ]
+}

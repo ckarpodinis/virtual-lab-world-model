@@ -32,7 +32,15 @@ Successful execution requires all applicable conditions below:
 
 Do not judge success solely from whether the state changed.
 
-A transition may be successful even when no represented value changes, provided that the action is valid in the initial state and the supplied next state correctly satisfies all expected postconditions.
+A no-op is a transition where `state == next_state`, indicated by `is_noop = true`.
+
+Judge no-ops from the supplied action semantics and template using the same precondition and postcondition criteria as other transitions. Do not assume that all no-ops are valid or that all no-ops are invalid.
+
+For a no-op candidate, do not judge only whether the action could physically be invoked or performed in the initial state. Judge whether the initial state is an appropriate pre-state for the action to realize its intended effect in the modeled procedure.
+
+If the action's intended effect is already satisfied and executing the action therefore does not establish that effect through a meaningful operation, assign reward `0`.
+
+Assign reward `1` only when the action remains meaningfully applicable in that initial state and successful execution is correctly represented by the unchanged state.
 
 A transition may be unsuccessful even when represented values change, if the required preconditions or postconditions are not fully satisfied.
 
@@ -61,7 +69,29 @@ Do not invent unsupported domain-specific rules.
 
 Do not confuse a value expected after the action with a value required before the action.
 
-Evaluate the whole transition before assigning the reward.
+Evaluate the whole transition before assigning the reward and `reason_code`.
+
+Allowed `reason_code` values:
+
+* SUCCESS: complete successful execution with a represented state change;
+* VALID_NOOP: meaningful successful execution without a represented state change;
+* INVALID_NOOP: an unchanged transition that does not establish meaningful successful execution;
+* UNMET_PRECONDITION: a required precondition is not satisfied;
+* INCORRECT_EFFECT: an expected effect is incorrect;
+* INCOMPLETE_EFFECT: a required effect is missing or incomplete;
+* UNRELATED_CHANGE: an unrelated or unsupported state variable changes;
+* INCONSISTENT_STATE: state values or dependent effects are inconsistent;
+* INSUFFICIENT_INFORMATION: the supplied information cannot confirm successful execution.
+
+For reward `1`:
+* use SUCCESS when `is_noop = false`;
+* use VALID_NOOP when `is_noop = true`.
+
+For reward `0`:
+* use one of the allowed failure codes;
+* if `is_noop = true`, INVALID_NOOP or a more specific failure code may be used;
+* INVALID_NOOP may only be used when `is_noop = true`;
+* if `is_noop = false`, do not use VALID_NOOP or INVALID_NOOP.
 
 Return only the structured judgments requested in the user message, with no explanation, commentary, markdown, or additional fields.
 """
@@ -76,11 +106,23 @@ CANDIDATES
 {candidates}
 
 Return only this JSON shape:
-{{"judgments":[{{"id":0,"reward":0}}]}}
+{{"judgments":[{{"id":0,"reward":0,"reason_code":"UNMET_PRECONDITION"}}]}}
 
-Use each supplied ID exactly once. Reward must be 0 or 1.
+Use each supplied ID exactly once.
+
+Reward must be `0` or `1`.
+
+For reward `1`:
+* use VALID_NOOP when `is_noop = true`;
+* use SUCCESS when `is_noop = false`.
+
+For reward `0`:
+* use an allowed failure code;
+* when `is_noop = true`, INVALID_NOOP or a more specific failure code may be used;
+* when `is_noop = false`, do not use INVALID_NOOP.
+
+Do not return any fields other than `id`, `reward`, and `reason_code`.
 """
-
 
 PERSISTENT_COMPONENT_TYPES = {
     "binary control",
@@ -865,14 +907,44 @@ def print_generation_metrics(metrics):
             print(f"  {action}")
 
 
-def parse_judgments(raw, expected_ids):
+JUDGE_REASON_CODES = {
+    "SUCCESS", "VALID_NOOP", "INVALID_NOOP", "UNMET_PRECONDITION",
+    "INCORRECT_EFFECT", "INCOMPLETE_EFFECT", "UNRELATED_CHANGE",
+    "INCONSISTENT_STATE", "INSUFFICIENT_INFORMATION",
+}
+
+
+def parse_judgments(raw, expected_ids, is_noop_by_id):
     judgments = json.loads(raw).get("judgments", [])
     result = {}
     for judgment in judgments:
         candidate_id = judgment.get("id")
         reward = judgment.get("reward")
-        if candidate_id in expected_ids and reward in (0, 1) and candidate_id not in result:
-            result[candidate_id] = int(reward)
+        reason_code = judgment.get("reason_code")
+        if type(candidate_id) is not int or candidate_id not in expected_ids:
+            raise ValueError("unexpected judgment ID")
+        if candidate_id in result:
+            raise ValueError(f"duplicate judgment for ID: {candidate_id}")
+        if type(reward) is not int or reward not in (0, 1):
+            raise ValueError(f"invalid reward for ID: {candidate_id}")
+        if not isinstance(reason_code, str) or reason_code not in JUDGE_REASON_CODES:
+            raise ValueError(f"invalid reason_code for ID: {candidate_id}")
+        if (reward == 1) != (reason_code in {"SUCCESS", "VALID_NOOP"}):
+            raise ValueError(f"reward/reason_code mismatch for ID: {candidate_id}")
+        if (
+            (is_noop_by_id[candidate_id] and reason_code == "SUCCESS")
+            or (not is_noop_by_id[candidate_id]
+                and reason_code in {"VALID_NOOP", "INVALID_NOOP"})
+        ):
+            raise ValueError(
+                f"is_noop/reason_code mismatch for ID: {candidate_id}: "
+                f"is_noop={is_noop_by_id[candidate_id]}, reward={reward}, "
+                f"reason_code={reason_code}; "
+                + ("use VALID_NOOP for reward=1 or INVALID_NOOP or a specific failure code for reward=0"
+                   if is_noop_by_id[candidate_id]
+                   else "use SUCCESS for reward=1 or a non-noop failure code for reward=0")
+            )
+        result[candidate_id] = {"reward": reward, "reason_code": reason_code}
     missing = expected_ids - set(result)
     if missing:
         raise ValueError(f"missing or invalid judgments for IDs: {sorted(missing)}")
@@ -885,29 +957,45 @@ def judge_candidates(template, candidates, provider, model, batch_size=50):
     print(f"Judge provider: {provider}  Model: {model}  Batch size: {batch_size}")
     for start in range(0, len(candidates), batch_size):
         batch = candidates[start:start + batch_size]
-        payload = [dict(candidate, id=index) for index, candidate in enumerate(batch)]
+        payload = [
+            dict(candidate, id=index, is_noop=candidate["state"] == candidate["next_state"])
+            for index, candidate in enumerate(batch)
+        ]
         prompt = JUDGE_USER_PROMPT.format(
             template=json.dumps(template, indent=2),
             candidates=json.dumps(payload, indent=2),
         )
         expected_ids = set(range(len(batch)))
         last_error = None
+        retry_prompt = prompt
         for attempt in range(3):
             try:
                 raw = call_api(
-                    client, provider, model, JUDGE_SYSTEM_PROMPT, prompt,
+                    client, provider, model, JUDGE_SYSTEM_PROMPT, retry_prompt,
                     max_tokens=4096, temperature=0,
                 )
-                rewards = parse_judgments(raw, expected_ids)
+                judgments = parse_judgments(
+                    raw, expected_ids, {item["id"]: item["is_noop"] for item in payload},
+                )
                 break
             except (json.JSONDecodeError, ValueError) as error:
                 last_error = error
+                retry_prompt = (
+                    prompt
+                    + "\n\nYour previous response failed validation:\n"
+                    + str(error)
+                    + "\nPrevious response (JSON data):\n"
+                    + json.dumps(raw)
+                    + "\nRe-evaluate the supplied candidates and return the complete corrected "
+                    "judgments JSON for every ID. Follow all reward and reason_code constraints."
+                )
                 print(f"  Invalid judgment response (attempt {attempt + 1}/3): {error}")
         else:
             raise RuntimeError(f"LLM failed to judge batch starting at {start}: {last_error}")
 
         for index, candidate in enumerate(batch):
-            judged.append({**candidate, "reward": rewards[index]})
+            judged.append({**candidate, "is_noop": payload[index]["is_noop"],
+                           **judgments[index]})
         print(f"Judged {len(judged)}/{len(candidates)} candidates")
     return judged
 

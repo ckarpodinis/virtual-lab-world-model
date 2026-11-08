@@ -1,4 +1,5 @@
 import json
+from action_identity import Canonicalizer
 import glob
 import re
 from collections import defaultdict
@@ -361,6 +362,19 @@ if __name__ == "__main__":
               f"all templates treated as 'other'")
 
     final = build_rules(own_map, other_map, preconditions)
+
+    # Serialization metadata only; rule extraction and strength are unchanged.
+    templates = []
+    for template_path in template_paths:
+        with open(template_path, encoding="utf-8-sig") as handle:
+            templates.append(json.load(handle))
+    canonical = Canonicalizer(templates)
+    for rule in final["rules"]:
+        rule["canonical_consumer"] = canonical.action(rule["action"], subject)
+        rule["canonical_producer"] = (
+            canonical.action(rule["producer"], rule.get("producer_source"))
+            if rule.get("producer") is not None else None
+        )
 
     print_rules(final)
 

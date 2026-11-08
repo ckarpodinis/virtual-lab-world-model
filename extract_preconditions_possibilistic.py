@@ -17,6 +17,8 @@ def parse_world_model(path):
         "possibility": item["possibility"],
         "applicable": item["applicable"],
         "transitions": item.get("transitions", []),
+        "has_state_changing_candidates": item.get("has_state_changing_candidates", True),
+        "auxiliary_noops": item.get("auxiliary_noops", []),
     } for item in data]
 
 
@@ -82,7 +84,16 @@ def extract_rules(entries_a, valid_states=None):
     applicable = [entry for entry in entries_a if entry["applicable"]]
     if not applicable:
         return {"note": "always inapplicable regardless of state"}
-    contrasts = _forbidden_contrasts(entries_a, valid_states)
+    # No-ops contribute only rejected auxiliary contrast evidence. They never
+    # establish applicability, including when the judge assigned reward 1.
+    contrast_entries = [entry for entry in entries_a
+                        if entry.get("has_state_changing_candidates", True)]
+    for entry in entries_a:
+        if any(candidate.get("is_noop") is True and candidate.get("reward") == 0
+               for candidate in entry.get("auxiliary_noops", [])):
+            contrast_entries.append({"state": entry["state"],
+                                     "action": entry["action"], "applicable": False})
+    contrasts = _forbidden_contrasts(contrast_entries, valid_states)
     rules = {}
     for key in sorted(entries_a[0]["state"]):
         values = {entry["state"][key] for entry in entries_a}
