@@ -7,6 +7,22 @@ from tkinter import filedialog
 import networkx as nx
 import matplotlib.pyplot as plt
 
+def component_action_spec(action, component_type=None):
+    """Normalize actions; only legacy binary strings default to all values."""
+    spec = dict(action) if isinstance(action, dict) else {"name": action}
+    if isinstance(action, str) and component_type == "binary control":
+        spec["value"] = "*"
+    # Preserve explicitly configured semantics from the previous editor schema.
+    if "value" not in spec:
+        if "target_value" in spec:
+            spec["value"] = spec["target_value"]
+        elif spec.get("value_parameter"):
+            spec["value"] = "*"
+    spec.pop("target_value", None)
+    spec.pop("value_parameter", None)
+    return spec
+
+
 INVENTORY_FILE = "inventory.json"
 
 COMPONENT_TYPES = {
@@ -568,7 +584,7 @@ class LabInventoryApp(tk.Tk):
         # Allowed Actions (Selectable)
         # -----------------------------
         ttk.Label(win, text="Allowed Actions").grid(row=row, column=0, padx=5, sticky="nw")
-        action_listbox = tk.Listbox(win, selectmode=tk.MULTIPLE, height=6)
+        action_listbox = tk.Listbox(win, selectmode=tk.MULTIPLE, height=6, exportselection=False)
         action_listbox.grid(row=row, column=1, padx=5, pady=5)
         row += 1
 
@@ -581,7 +597,48 @@ class LabInventoryApp(tk.Tk):
         states_frame.grid(row=row, column=0, columnspan=2, padx=5, pady=8, sticky="ew")
         row += 1
 
+        effects_frame = ttk.LabelFrame(win, text="Binary action values")
+        effects_frame.grid(row=row, column=0, columnspan=2, padx=5, pady=5, sticky="ew")
+        row += 1
+        effect_widgets = {}
+        saved_effects = {component_action_spec(a)["name"]:
+                         component_action_spec(a, components[comp_idx].get("type"))
+                         for a in (components[comp_idx].get("actions", []) if is_edit else [])}
+
+        def refresh_action_effects(event=None):
+            if type_cb.get() != "binary control":
+                effects_frame.grid_remove()
+                return
+            effects_frame.grid()
+            entry = states_widgets.get("binary_custom")
+            text = entry.get().strip() if entry else ""
+            values = ([v.strip() for v in text.split(",") if v.strip()] if text
+                      else COMPONENT_STATE_SPECS["binary control"]["values"])
+            # JSON display labels preserve numeric versus string values and
+            # distinguish literal state labels from the two special choices.
+            choices = ["-"] + [json.dumps(v, ensure_ascii=False) for v in values] + ["All values"]
+            for frame, selection, combo in effect_widgets.values():
+                frame.grid_remove()
+                combo.configure(values=choices)
+                if selection.get() not in choices:
+                    selection.set("-")
+            for index in action_listbox.curselection():
+                action = action_listbox.get(index)
+                if action not in effect_widgets:
+                    spec = saved_effects.get(action, {"value": "*"})
+                    frame = ttk.Frame(effects_frame)
+                    ttk.Label(frame, text=action, width=14).grid(row=0, column=0)
+                    choice = ("All values" if spec.get("value") == "*" else
+                              json.dumps(spec["value"], ensure_ascii=False) if "value" in spec else "-")
+                    selection = tk.StringVar(value=choice if choice in choices else "-")
+                    combo = ttk.Combobox(frame, textvariable=selection, state="readonly",
+                                         values=choices, width=24)
+                    combo.grid(row=0, column=1)
+                    effect_widgets[action] = (frame, selection, combo)
+                effect_widgets[action][0].grid(row=index, column=0, padx=5, pady=3, sticky="w")
+
         states_widgets = {}
+        action_listbox.bind("<<ListboxSelect>>", refresh_action_effects)
 
         def clear_states_frame():
             for child in states_frame.winfo_children():
@@ -622,6 +679,7 @@ class LabInventoryApp(tk.Tk):
                         custom_e.insert(0, ", ".join(map(str, saved_vals)))
 
                 states_widgets["binary_custom"] = custom_e
+                custom_e.bind("<KeyRelease>", refresh_action_effects)
                 return
 
             # Selector control -> enum
@@ -772,11 +830,18 @@ class LabInventoryApp(tk.Tk):
             # rebuild actions listbox for this type
             action_listbox.delete(0, tk.END)
             ctype = type_cb.get()
-            for action in COMPONENT_TYPES.get(ctype, []):
+            allowed = list(COMPONENT_TYPES.get(ctype, []))
+            if is_edit and ctype == components[comp_idx].get("type"):
+                for action in components[comp_idx].get("actions", []):
+                    name = component_action_spec(action)["name"]
+                    if name not in allowed:
+                        allowed.append(name)
+            for action in allowed:
                 action_listbox.insert(tk.END, action)
 
             # rebuild states UI, optionally with existing states
             build_states_ui(ctype, existing_states)
+            refresh_action_effects()
 
         # bind user changes (no existing_states on user change)
         def on_type_change(event=None):
@@ -798,11 +863,12 @@ class LabInventoryApp(tk.Tk):
             update_actions_and_states(existing_states=comp.get("states"))
 
             # preselect actions
-            existing_actions = set(comp.get("actions", []))
-            allowed_actions = COMPONENT_TYPES.get(comp.get("type", ""), [])
+            existing_actions = {component_action_spec(a)["name"] for a in comp.get("actions", [])}
+            allowed_actions = action_listbox.get(0, tk.END)
             for i, action in enumerate(allowed_actions):
                 if action in existing_actions:
                     action_listbox.select_set(i)
+            refresh_action_effects()
 
         # -----------------------------
         # Confirm Logic
@@ -820,7 +886,7 @@ class LabInventoryApp(tk.Tk):
 
             allowed = COMPONENT_TYPES.get(ctype, [])
             selected_indices = action_listbox.curselection()
-            selected_actions = [allowed[i] for i in selected_indices]
+            selected_actions = [action_listbox.get(i) for i in selected_indices]
 
             comp_data = {
                 "name": name,
@@ -923,6 +989,24 @@ class LabInventoryApp(tk.Tk):
 
             else:
                 comp_data["states"] = None
+
+            if ctype == "binary control":
+                refresh_action_effects()
+                choices = {json.dumps(v, ensure_ascii=False): v for v in comp_data["states"]["values"]}
+                configured = []
+                for action in selected_actions:
+                    _, selection, _ = effect_widgets[action]
+                    spec = {"name": action}
+                    choice = selection.get()
+                    if choice == "All values":
+                        spec["value"] = "*"
+                    elif choice != "-":
+                        if choice not in choices:
+                            messagebox.showerror("Error", f"Choose a valid value for {action}.")
+                            return
+                        spec["value"] = choices[choice]
+                    configured.append(spec)
+                comp_data["actions"] = configured
 
             # save
             if is_edit:
@@ -1173,7 +1257,7 @@ class LabInventoryApp(tk.Tk):
                 actions = []
                 for comp in item.get("components", []):
                     for a in comp.get("actions", []):
-                        label = f"{a} {comp['name']}"
+                        label = f"{component_action_spec(a)['name']} {comp['name']}"
                         if label not in seen:
                             actions.append(label)
                             seen.add(label)
@@ -2383,7 +2467,7 @@ class LabInventoryApp(tk.Tk):
         for comp in obj.get("components", []):
             for action in comp.get("actions", []):
                 action_entry = {
-                    "name": f"{norm(comp['name'])}.{action}",
+                    "name": f"{norm(comp['name'])}.{component_action_spec(action)['name']}",
                     "type": "control",
                     "owner": template["object"],
                     "component": norm(comp["name"]),
@@ -2391,7 +2475,17 @@ class LabInventoryApp(tk.Tk):
                     "parameters": {}
                 }
 
-                if comp.get("states") and comp["states"]["kind"] == "enum":
+                spec = component_action_spec(action, comp.get("type"))
+                if comp.get("type") == "binary control":
+                    domain = (comp.get("states") or {}).get("values", [])
+                    if "value" in spec:
+                        if spec["value"] == "*":
+                            action_entry["parameters"]["value"] = list(domain)
+                        elif spec["value"] in domain:
+                            action_entry["parameters"]["value"] = [spec["value"]]
+                        else:
+                            raise ValueError(f"Binary action value is outside the state domain: {spec}")
+                elif comp.get("states") and comp["states"]["kind"] == "enum":
                     action_entry["parameters"]["value"] = comp["states"]["values"]
 
                 template["actions"].append(action_entry)
@@ -2938,7 +3032,7 @@ class LabInventoryApp(tk.Tk):
                         G.add_edge(item_node, comp_node)
 
                         for action in comp.get("actions", []):
-                            action_node = f"{comp_node}:{action}"
+                            action_node = f"{comp_node}:{component_action_spec(action)['name']}"
                             G.add_node(action_node, kind="action", level=4)
                             G.add_edge(comp_node, action_node)
 

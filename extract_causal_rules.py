@@ -62,15 +62,20 @@ def build_producer_map(template):
 
         # --- Control actions ---
         if action.get("type") == "control" and "value" in params:
-            values = params["value"] if isinstance(params["value"], list) else [params["value"]]
+            produced = params["value"]
+            values = produced if isinstance(produced, list) else [produced]
+            component = action.get("component")
+            owner = action.get("owner", object_id)
             for v in values:
-                for s in template["states"]:
-                    if s["name"] in name:
+                for state_spec in template["states"]:
+                    matches = (state_spec["name"] == component if component
+                               else state_spec["name"] in name)
+                    if matches and state_spec.get("owner", object_id) == owner:
                         entry = {
                             "action": f"{name}(value={v})",
                             "source": source_label,
                         }
-                        qualified = f"{object_id_base}.{s['name']}"
+                        qualified = f"{strip_instance_index(owner)}.{state_spec['name']}"
                         producer[(qualified, v)] = entry
 
         # --- Interaction actions ---

@@ -395,8 +395,6 @@ def generate_persistent_control_effects(state, action, template, states=None):
     if "value" in params:
         if params["value"] in state_domain(associated):
             requested_values = [params["value"]]
-    else:
-        requested_values = state_domain(associated)
 
     observables = observable_states_for_owners(states, [owner])
     effects = []

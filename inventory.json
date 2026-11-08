@@ -175,8 +175,14 @@
               "name": "cap",
               "type": "binary control",
               "actions": [
-                "open",
-                "close"
+                {
+                  "name": "open",
+                  "value": "opened"
+                },
+                {
+                  "name": "close",
+                  "value": "closed"
+                }
               ],
               "states": {
                 "kind": "enum",
@@ -215,8 +221,14 @@
               "name": "cap",
               "type": "binary control",
               "actions": [
-                "open",
-                "close"
+                {
+                  "name": "open",
+                  "value": "opened"
+                },
+                {
+                  "name": "close",
+                  "value": "closed"
+                }
               ],
               "states": {
                 "kind": "enum",
@@ -253,8 +265,14 @@
               "name": "cap",
               "type": "binary control",
               "actions": [
-                "open",
-                "close"
+                {
+                  "name": "open",
+                  "value": "opened"
+                },
+                {
+                  "name": "close",
+                  "value": "closed"
+                }
               ],
               "states": {
                 "kind": "enum",
