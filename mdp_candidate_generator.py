@@ -124,6 +124,104 @@ For reward `0`:
 Do not return any fields other than `id`, `reward`, and `reason_code`.
 """
 
+
+VERBALIZED_JUDGE_SYSTEM_PROMPT = """
+You judge fixed Markov Decision Process transitions described in controlled natural language.
+
+Each supplied description represents one complete fixed transition consisting of an initial state, an action, and the resulting state.
+
+Judge the transition exactly as described. Do not rewrite, repair, complete, add, remove, or replace any part of the transition.
+
+Assign reward `1` only when the complete transition correctly represents successful execution of the action.
+
+Successful execution requires all applicable conditions below:
+
+* every required precondition is satisfied in the described initial state;
+* every expected postcondition is satisfied in the described resulting state;
+* every required effect is represented completely;
+* effects that depend on one another are mutually consistent;
+* no unrelated state variable changes;
+* no described state change contradicts the action;
+* all described state values are permitted by the supplied template;
+* the transition is internally consistent as a whole.
+
+Do not judge success solely from whether the state changed.
+
+If the description states that no state variables changed, the transition is a no-op.
+
+Judge no-ops from the supplied action semantics and template using the same precondition and postcondition criteria as other transitions.
+
+For a no-op, do not judge only whether the action could physically be invoked or performed in the initial state. Judge whether the described initial state is an appropriate pre-state for the action to realize its intended effect in the modeled procedure.
+
+If the action's intended effect is already satisfied and executing the action therefore does not establish that effect through a meaningful operation, assign reward `0`.
+
+Assign reward `1` to a no-op only when the action remains meaningfully applicable in that initial state and successful execution is correctly represented by the unchanged state.
+
+A transition may be unsuccessful even when represented values change if required preconditions or postconditions are not fully satisfied.
+
+Assign reward `0` when the supplied transition does not establish complete successful execution.
+
+Reward `0` does not necessarily mean that the transition is physically impossible. It means that the complete supplied transition does not satisfy the criteria for successful execution.
+
+Use the supplied template as the source of truth for valid state variables and values, action semantics, involved objects/components, and represented effects.
+
+Do not invent unsupported domain-specific rules.
+
+Do not confuse a value expected after the action with a value required before the action.
+
+Evaluate the whole transition before assigning reward and reason_code.
+
+Allowed `reason_code` values:
+
+* SUCCESS: complete successful execution with a represented state change;
+* VALID_NOOP: meaningful successful execution without a represented state change;
+* INVALID_NOOP: an unchanged transition that does not establish meaningful successful execution;
+* UNMET_PRECONDITION: a required precondition is not satisfied;
+* INCORRECT_EFFECT: an expected effect is incorrect;
+* INCOMPLETE_EFFECT: a required effect is missing or incomplete;
+* UNRELATED_CHANGE: an unrelated or unsupported state variable changes;
+* INCONSISTENT_STATE: state values or dependent effects are inconsistent;
+* INSUFFICIENT_INFORMATION: the supplied information cannot confirm successful execution.
+
+For reward `1`:
+* use SUCCESS when the described transition changes state;
+* use VALID_NOOP when the described transition states that no state variables changed.
+
+For reward `0`:
+* use one of the allowed failure codes;
+* for a described no-op, INVALID_NOOP or a more specific failure code may be used;
+* INVALID_NOOP may only be used for a described no-op;
+* for a described state change, do not use VALID_NOOP or INVALID_NOOP.
+
+Return only the structured judgments requested in the user message, with no explanation, commentary, markdown, or additional fields.
+"""
+
+VERBALIZED_JUDGE_USER_PROMPT = """
+MDP TEMPLATE
+------------
+{template}
+
+VERBALIZED CANDIDATES
+---------------------
+{candidates}
+
+Return only this JSON shape:
+{{"judgments":[{{"id":0,"reward":0,"reason_code":"UNMET_PRECONDITION"}}]}}
+
+Use each supplied ID exactly once.
+Reward must be `0` or `1`.
+
+For reward 1:
+- use VALID_NOOP when the described transition states that no state variables changed;
+- otherwise use SUCCESS.
+
+For reward 0:
+- use an allowed failure code;
+- INVALID_NOOP may be used only for a described no-op transition.
+
+Do not return any fields other than `id`, `reward`, and `reason_code`.
+"""
+
 PERSISTENT_COMPONENT_TYPES = {
     "binary control",
     "continuous control",
@@ -949,7 +1047,21 @@ def parse_judgments(raw, expected_ids, is_noop_by_id):
     return result
 
 
-def judge_candidates(template, candidates, provider, model, batch_size=50):
+def judge_candidates(template, candidates, provider, model, batch_size=50,
+                     judge_representation="structured",
+                     semantics_action_templates=None, semantics_state_templates=None):
+    if judge_representation not in {"structured", "verbalized"}:
+        raise ValueError(f"Unknown judge representation: {judge_representation}")
+    if judge_representation == "verbalized":
+        from mdp_semantics_adapter import make_verbalizer
+        realize = make_verbalizer(
+            template, semantics_action_templates, semantics_state_templates,
+        )
+    system_prompt = (JUDGE_SYSTEM_PROMPT if judge_representation == "structured"
+                     else VERBALIZED_JUDGE_SYSTEM_PROMPT)
+    user_prompt = (JUDGE_USER_PROMPT if judge_representation == "structured"
+                   else VERBALIZED_JUDGE_USER_PROMPT)
+    print(f"Judge representation: {judge_representation}")
     client = make_client(provider)
     judged = []
     print(f"Judge provider: {provider}  Model: {model}  Batch size: {batch_size}")
@@ -959,7 +1071,13 @@ def judge_candidates(template, candidates, provider, model, batch_size=50):
             dict(candidate, id=index, is_noop=candidate["state"] == candidate["next_state"])
             for index, candidate in enumerate(batch)
         ]
-        prompt = JUDGE_USER_PROMPT.format(
+        is_noop_by_id = {item["id"]: item["is_noop"] for item in payload}
+        if judge_representation == "verbalized":
+            payload = [
+                {"id": index, "transition": realize(candidate, start + index)}
+                for index, candidate in enumerate(batch)
+            ]
+        prompt = user_prompt.format(
             template=json.dumps(template, indent=2),
             candidates=json.dumps(payload, indent=2),
         )
@@ -969,11 +1087,11 @@ def judge_candidates(template, candidates, provider, model, batch_size=50):
         for attempt in range(3):
             try:
                 raw = call_api(
-                    client, provider, model, JUDGE_SYSTEM_PROMPT, retry_prompt,
+                    client, provider, model, system_prompt, retry_prompt,
                     max_tokens=4096, temperature=0,
                 )
                 judgments = parse_judgments(
-                    raw, expected_ids, {item["id"]: item["is_noop"] for item in payload},
+                    raw, expected_ids, is_noop_by_id,
                 )
                 break
             except (json.JSONDecodeError, ValueError) as error:
@@ -992,8 +1110,10 @@ def judge_candidates(template, candidates, provider, model, batch_size=50):
             raise RuntimeError(f"LLM failed to judge batch starting at {start}: {last_error}")
 
         for index, candidate in enumerate(batch):
-            judged.append({**candidate, "is_noop": payload[index]["is_noop"],
+            judged.append({**candidate, "is_noop": is_noop_by_id[index],
                            **judgments[index]})
+            if judge_representation == "verbalized":
+                judged[-1]["verbalized_transition"] = payload[index]["transition"]
         print(f"Judged {len(judged)}/{len(candidates)} candidates")
     return judged
 
@@ -1025,6 +1145,13 @@ def main():
         "--exclude-noops", action="store_true",
         help="Exclude candidates whose next state equals their initial state",
     )
+    parser.add_argument("--judge-representation", choices=["structured", "verbalized"],
+                        default="structured", help="Programmatic judging representation")
+    parser.add_argument("--semantics-action-templates", default=None,
+                        help="Optional mdp-semantics action realization configuration")
+    parser.add_argument("--semantics-state-templates", default=None,
+                        help="Optional mdp-semantics state realization configuration")
+
     args = parser.parse_args()
 
     if args.sample_size is not None and args.sample_size < 1:
@@ -1049,7 +1176,10 @@ def main():
 
     model = args.model or DEFAULT_MODELS[args.provider]
     transitions = judge_candidates(
-        template, candidates, args.provider, model, args.judge_batch_size
+        template, candidates, args.provider, model, args.judge_batch_size,
+        judge_representation=args.judge_representation,
+        semantics_action_templates=args.semantics_action_templates,
+        semantics_state_templates=args.semantics_state_templates,
     )
     with open(args.output, "w", encoding="utf-8") as f:
         for transition in transitions:

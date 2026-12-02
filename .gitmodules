@@ -1,0 +1,3 @@
+[submodule "mdp_semantics"]
+	path = mdp_semantics
+	url = git@github.com:ckarpodinis/mdp-semantics.git

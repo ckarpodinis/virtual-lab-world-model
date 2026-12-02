@@ -103,6 +103,9 @@ def pipeline_for_template(
     judge_batch_size: int = 50,
     programmatic_sample_size: int | None = None,
     exclude_noops: bool = False,
+    judge_representation: str = "structured",
+    semantics_action_templates: str | None = None,
+    semantics_state_templates: str | None = None,
 ) -> None:
     """Run all pipeline steps for a single MDP template file."""
     # Derive stem: "scale_mdp_template.json" → "scale"
@@ -158,8 +161,13 @@ def pipeline_for_template(
             cmd_gen += [
                 "--seed", str(seed),
                 "--judge-batch-size", str(judge_batch_size),
+                "--judge-representation", judge_representation,
                 "--candidates-output", str(candidates_file),
             ]
+            if semantics_action_templates is not None:
+                cmd_gen += ["--semantics-action-templates", semantics_action_templates]
+            if semantics_state_templates is not None:
+                cmd_gen += ["--semantics-state-templates", semantics_state_templates]
             if programmatic_sample_size is not None:
                 cmd_gen += ["--sample-size", str(programmatic_sample_size)]
             if exclude_noops:
@@ -340,8 +348,21 @@ def main() -> None:
         help="Exclude no-op candidates in programmatic generation mode.",
     )
 
+    parser.add_argument("--judge-representation", choices=["structured", "verbalized"],
+                        default="structured", help="Programmatic judging representation")
+    parser.add_argument("--semantics-action-templates", default=None,
+                        help="Optional mdp-semantics action realization configuration")
+    parser.add_argument("--semantics-state-templates", default=None,
+                        help="Optional mdp-semantics state realization configuration")
+
     args = parser.parse_args()
 
+    if args.generation_mode != "programmatic" and (
+        args.judge_representation != "structured"
+        or args.semantics_action_templates is not None
+        or args.semantics_state_templates is not None
+    ):
+        parser.error("Semantics judging options apply only to --generation-mode programmatic")
     if args.delta and args.generation_mode != "llm":
         parser.error("--delta applies only to --generation-mode llm")
     if args.exclude_noops and args.generation_mode != "programmatic":
@@ -390,6 +411,12 @@ def main() -> None:
             f"Judge batch   : {args.judge_batch_size}\n"
             f"Templates     : {[t.name for t in templates]}\n"
         )
+        if args.generation_mode == "programmatic":
+            start_msg += (
+                f"Judge representation: {args.judge_representation}\n"
+                f"Semantics action templates: {args.semantics_action_templates or '(none)'}\n"
+                f"Semantics state templates: {args.semantics_state_templates or '(none)'}\n"
+            )
         tee(start_msg, log)
 
         for template in templates:
@@ -409,6 +436,9 @@ def main() -> None:
                 judge_batch_size=args.judge_batch_size,
                 programmatic_sample_size=args.programmatic_sample_size,
                 exclude_noops=args.exclude_noops,
+                judge_representation=args.judge_representation,
+                semantics_action_templates=args.semantics_action_templates,
+                semantics_state_templates=args.semantics_state_templates,
             )
 
         finish_msg = (
