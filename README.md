@@ -290,7 +290,7 @@ python run_pipeline.py --generation-mode programmatic --skip-generate --template
   corresponding HTML shows common, one-sided, and changed rules.
   Preconditions are keyed by action, variable, and value. Causal records
   are keyed by directed producer and consumer plus the supporting
-  precondition. A separate directed-edge view groups the supporting
+  precondition. The causal comparison JSON also groups the supporting
   records for each producer and consumer pair. A missing precondition
   means no rule was emitted. The
   current extractor suppresses neutral rules and omits per-rule support

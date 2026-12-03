@@ -94,7 +94,7 @@ def format_metric(key, value):
     return str(value)
 
 
-def metric_cards(metrics):
+def metric_cards(metrics, *, include_rates=True, after_counts=""):
     labels = {
         "llm_count": "LLM transitions", "gt_count": "GT transitions", "matched": "Matched",
         "unmatched_llm": "Unmatched LLM", "unmatched_gt": "Unmatched GT", "accuracy": "Accuracy",
@@ -102,13 +102,16 @@ def metric_cards(metrics):
         "recall": "Recall", "f1": "F1", "llm_coverage": "LLM coverage",
         "gt_coverage": "GT coverage",
     }
+    if not include_rates:
+        for key in ("accuracy", "precision", "recall", "f1"):
+            del labels[key]
     cards = "".join(f"<div><dt>{label}</dt><dd>{format_metric(key, metrics[key])}</dd></div>"
                     for key, label in labels.items())
     matrix = table(["LLM judgment", "GT valid", "GT invalid"], [
         "<tr>" + cells(["Valid", f"TP {metrics['TP']}", f"FP {metrics['FP']}"]) + "</tr>",
         "<tr>" + cells(["Invalid", f"FN {metrics['FN']}", f"TN {metrics['TN']}"]) + "</tr>",
     ])
-    return f"<dl>{cards}</dl><h2>Confusion matrix</h2>{matrix}"
+    return f"<dl>{cards}</dl>{after_counts}<h2>Confusion matrix</h2>{matrix}"
 
 
 def select(name, label, options):
@@ -204,15 +207,10 @@ def rule_branch(records, section):
         return "&#8212;"
     values = []
     for record in records:
-        if section == "applicability":
-            values.append(html(record.get("note", "No applicability note")))
-        elif section == "preconditions":
+        if section == "preconditions":
             values.append(f"<strong>{html(record['type'])}</strong>")
         else:
             detail = ""
-            if section == "directed_edges":
-                condition = record["precondition"]
-                detail = f"<br>{rule_condition(condition['variable'], condition['value'])}"
             if record.get("producer_source"):
                 detail += f"<br><small>Producer source: {html(record['producer_source'])}</small>"
             values.append(f"<strong>{html(record['strength'])}</strong>{detail}")
@@ -222,22 +220,18 @@ def rule_branch(records, section):
 def rule_table(section, entries):
     columns = {
         "preconditions": ["Action", "State condition"],
-        "applicability": ["Action"],
         "causal": ["Producer", "Consumer", "Supporting condition"],
-        "directed_edges": ["Producer", "Consumer"],
     }
     rows = []
     for row in entries:
         record = (row["llm"] or row["gt"])[0]
-        if section in ("preconditions", "applicability"):
-            values = [rule_action(record["action"])]
-            if section == "preconditions":
-                values.append(rule_condition(record["variable"], record["value"]))
+        if section == "preconditions":
+            values = [rule_action(record["action"]),
+                      rule_condition(record["variable"], record["value"])]
         else:
             values = [rule_action(record["producer"]), rule_action(record["action"])]
-            if section == "causal":
-                condition = record["precondition"]
-                values.append(rule_condition(condition["variable"], condition["value"]))
+            condition = record["precondition"]
+            values.append(rule_condition(condition["variable"], condition["value"]))
         status = row["presence"]
         kind = "changed" if row["changed"] else status
         result = RULE_STATUS[kind]
@@ -257,23 +251,50 @@ RULE_STATUS = {"common": "Common", "llm_only": "LLM only", "gt_only": "GT only",
 
 def rules_html(title, report):
     if "applicability" in report:
-        sections = [("Preconditions", "preconditions", report["rows"]),
-                    ("Action applicability", "applicability", report["applicability"]["rows"])]
+        heading, section = "Preconditions", "preconditions"
     else:
-        sections = [("Causal rules", "causal", report["rows"])]
-        if "directed_edges" in report:
-            sections.append(("Directed edges and their supporting conditions", "directed_edges",
-                             report["directed_edges"]["rows"]))
+        heading, section = "Causal rules", "causal"
     filters = controls([select("kind", "Show", [
         ("common", "Common, unchanged"), ("llm_only", "LLM only"), ("gt_only", "GT only"),
         ("changed", "Common, changed"),
     ])])
     counts = " &middot; ".join(f"{label} {report['counts'][key]}"
                                for key, label in RULE_STATUS.items())
-    content = "".join(f"<h2>{heading}</h2>{rule_table(section, rows)}"
-                      for heading, section, rows in sections)
+    content = f"<h2>{heading}</h2>{rule_table(section, report['rows'])}"
     return page(title, f"<p>{counts}</p><p>A dash indicates no emitted record.</p>"
                 + filters + content + f"<script>{FILTER}</script>")
+
+
+def metric_breakdown(metrics):
+    tp, fp, fn = (metrics[key] for key in ("TP", "FP", "FN"))
+    agreements, matched = metrics["agreements"], metrics["matched"]
+    predicted_valid, actual_valid = tp + fp, tp + fn
+    f1_denominator = 2 * tp + fp + fn
+    rows = [
+        ("accuracy", "Accuracy", f"{agreements:,} / {matched:,}",
+         f"The LLM agreed with ground truth on {agreements:,} of {matched:,} matched transitions."
+         if matched else "There are no matched transitions to compare."),
+        ("precision", "Precision", f"{tp:,} / {predicted_valid:,}",
+         f"Of the {predicted_valid:,} matched transitions the LLM judged valid, "
+         f"{tp:,} were valid according to ground truth."
+         if predicted_valid else "The LLM judged no matched transitions as valid."),
+        ("recall", "Recall", f"{tp:,} / {actual_valid:,}",
+         f"The LLM identified {tp:,} of the {actual_valid:,} matched transitions "
+         "that ground truth labeled valid."
+         if actual_valid else "Ground truth labeled no matched transitions as valid."),
+        ("f1", "F1",
+         f"(2 &times; {tp:,}) / (2 &times; {tp:,} + {fp:,} + {fn:,}) "
+         f"= {2 * tp:,} / {f1_denominator:,}",
+         f"Combines precision and recall using {tp:,} true positives, "
+         f"{fp:,} false positives, and {fn:,} false negatives."
+         if f1_denominator else "Neither source labeled any matched transitions as valid."),
+    ]
+    content = ["<tr>" + cells([f"<strong>{label}</strong>",
+                               format_metric(key, metrics[key]), formula, explanation]) + "</tr>"
+               for key, label, formula, explanation in rows]
+    return ("<h2>Overall judgment metrics</h2>"
+            "<p>Counts are pooled across MDPs. The positive class is a valid transition.</p>"
+            + table(["Metric", "Result", "Calculation", "What it means"], content))
 
 
 def summary_html(summary):
@@ -291,15 +312,16 @@ def summary_html(summary):
                        "agreements", "disagreements", "accuracy", "precision", "recall", "f1"))
         rows.append("<tr>" + cells(values) + "</tr>")
     missing = ", ".join(summary["templates_without_gt"]) or "None"
-    rule_labels = {"preconditions": "Preconditions", "applicability": "Action applicability",
-                   "causal_rules": "Causal records", "directed_edges": "Directed edges"}
+    rule_labels = {"preconditions": "Preconditions", "causal_rules": "Causal records"}
     rule_counts = table(["Record", "Common", "LLM only", "GT only", "Changed within common",
                          "Classification or strength changed"], [
         "<tr>" + cells([rule_labels[name], *[str(counts.get(key, 0)) for key in
             ("common", "llm_only", "gt_only", "changed", "classification_changed")]]) + "</tr>"
-        for name, counts in summary["rules"].items()
+        for name, counts in summary["rules"].items() if name in rule_labels
     ])
-    return page("Ground-truth evaluation", metric_cards(summary["overall"])
+    overall = summary["overall"]
+    overview = metric_cards(overall, include_rates=False, after_counts=metric_breakdown(overall))
+    return page("Ground-truth evaluation", overview
                 + f"<p>Templates without GT annotations · {html(missing)}</p>"
                 + table(["MDP", "Extraction status", "Reports", "LLM", "GT", "Matched",
                          "Unmatched LLM", "Unmatched GT", "Agreements", "Disagreements",
