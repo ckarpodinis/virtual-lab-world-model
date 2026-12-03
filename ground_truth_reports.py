@@ -19,6 +19,9 @@ tr[data-k="FN"] td:first-child{border-left:4px solid #946000}
 tr[data-k="llm_only"] .rule-status{color:#754600}
 tr[data-k="gt_only"] .rule-status{color:#175a84}
 tr[data-k="changed"] .rule-status{color:#823854}
+.matrix-agreement,.matrix-disagreement{padding:7px 10px;border-left:4px solid}
+.matrix-agreement{background:#edf7f0;border-color:#17643d}
+.matrix-disagreement{background:#fff3e7;border-color:#946000}
 small,dt{color:#536578}select,input{font:inherit;padding:5px;margin:6px}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}td{overflow-wrap:anywhere}
 dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
@@ -94,24 +97,33 @@ def format_metric(key, value):
     return str(value)
 
 
-def metric_cards(metrics, *, include_rates=True, after_counts=""):
+def metric_cards(metrics):
     labels = {
         "llm_count": "LLM transitions", "gt_count": "GT transitions", "matched": "Matched",
-        "unmatched_llm": "Unmatched LLM", "unmatched_gt": "Unmatched GT", "accuracy": "Accuracy",
-        "agreements": "Agreements", "disagreements": "Disagreements", "precision": "Precision",
-        "recall": "Recall", "f1": "F1", "llm_coverage": "LLM coverage",
+        "unmatched_llm": "Unmatched LLM", "unmatched_gt": "Unmatched GT",
+        "agreements": "Agreements", "disagreements": "Disagreements", "llm_coverage": "LLM coverage",
         "gt_coverage": "GT coverage",
     }
-    if not include_rates:
-        for key in ("accuracy", "precision", "recall", "f1"):
-            del labels[key]
     cards = "".join(f"<div><dt>{label}</dt><dd>{format_metric(key, metrics[key])}</dd></div>"
                     for key, label in labels.items())
-    matrix = table(["LLM judgment", "GT valid", "GT invalid"], [
-        "<tr>" + cells(["Valid", f"TP {metrics['TP']}", f"FP {metrics['FP']}"]) + "</tr>",
-        "<tr>" + cells(["Invalid", f"FN {metrics['FN']}", f"TN {metrics['TN']}"]) + "</tr>",
+    def outcome(key, label, explanation, style):
+        return (f'<div class="matrix-{style}"><strong>{metrics[key]:,}</strong> '
+                f'{label} ({key})<br><small>{explanation}</small></div>')
+
+    matrix = table(["LLM judgment", "Ground truth: valid", "Ground truth: invalid"], [
+        '<tr><th scope="row">Valid</th>' + cells([
+            outcome("TP", "True positives", "Correctly accepted", "agreement"),
+            outcome("FP", "False positives", "Incorrectly accepted", "disagreement"),
+        ]) + "</tr>",
+        '<tr><th scope="row">Invalid</th>' + cells([
+            outcome("FN", "False negatives", "Incorrectly rejected", "disagreement"),
+            outcome("TN", "True negatives", "Correctly rejected", "agreement"),
+        ]) + "</tr>",
     ])
-    return f"<dl>{cards}</dl>{after_counts}<h2>Confusion matrix</h2>{matrix}"
+    return (f"<dl>{cards}</dl><h2>Confusion matrix</h2>"
+            "<p>Each matched transition appears once. Rows show the LLM judgment "
+            "and columns show the manual ground-truth label.</p>"
+            f"{matrix}")
 
 
 def select(name, label, options):
@@ -181,7 +193,7 @@ def judgment_html(stem, report):
     if report["duplicates"]:
         diagnostics = ("<details><summary>Duplicate identities and annotation conflicts</summary>"
                        f"<pre>{pretty(report['duplicates'])}</pre></details>")
-    return page(f"{stem} — judgment differences", metric_cards(report["metrics"]) + diagnostics
+    return page(f"{stem} — judgment differences", diagnostics
                 + "<p>Line numbers refer to the original JSONL files. Underlined successor values indicate changes.</p>"
                 + filters + table(["Line", "Action and parameters", "Initial state", "Successor state",
                                    "LLM judgment", "GT judgment", "Comparison", "GT reason / error type",
@@ -320,8 +332,8 @@ def summary_html(summary):
         for name, counts in summary["rules"].items() if name in rule_labels
     ])
     overall = summary["overall"]
-    overview = metric_cards(overall, include_rates=False, after_counts=metric_breakdown(overall))
-    return page("Ground-truth evaluation", overview
+    return page("Ground-truth evaluation", metric_cards(overall)
+                + metric_breakdown(overall)
                 + f"<p>Templates without GT annotations · {html(missing)}</p>"
                 + table(["MDP", "Extraction status", "Reports", "LLM", "GT", "Matched",
                          "Unmatched LLM", "Unmatched GT", "Agreements", "Disagreements",
