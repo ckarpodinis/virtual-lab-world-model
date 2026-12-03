@@ -355,6 +355,13 @@ def main() -> None:
     parser.add_argument("--semantics-state-templates", default=None,
                         help="Optional mdp-semantics state realization configuration")
 
+    parser.add_argument("--evaluate-ground-truth", action="store_true",
+                        help="After programmatic extraction, compare outputs with manual judgments.")
+    parser.add_argument("--gt-dir", default="ground_truths",
+                        help="Directory containing *_ground_truth.jsonl files.")
+    parser.add_argument("--gt-allow-partial", action="store_true",
+                        help="Use the same matched subset for both evaluation branches.")
+
     args = parser.parse_args()
 
     if args.generation_mode != "programmatic" and (
@@ -363,6 +370,10 @@ def main() -> None:
         or args.semantics_state_templates is not None
     ):
         parser.error("Semantics judging options apply only to --generation-mode programmatic")
+    if args.evaluate_ground_truth and args.generation_mode != "programmatic":
+        parser.error("--evaluate-ground-truth requires --generation-mode programmatic")
+    if args.gt_allow_partial and not args.evaluate_ground_truth:
+        parser.error("--gt-allow-partial requires --evaluate-ground-truth")
     if args.delta and args.generation_mode != "llm":
         parser.error("--delta applies only to --generation-mode llm")
     if args.exclude_noops and args.generation_mode != "programmatic":
@@ -446,6 +457,21 @@ def main() -> None:
             f"Pipeline ended at {datetime.datetime.now().isoformat(timespec='seconds')}\n"
         )
         tee(finish_msg, log)
+
+        if args.evaluate_ground_truth:
+            evaluation_dir = out_dir / "ground_truth_evaluation"
+            if evaluation_dir.exists():
+                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                evaluation_dir = evaluation_dir / stamp
+            cmd = [
+                sys.executable, "-B", str(Path(__file__).with_name("evaluate_ground_truth.py")),
+                "--gt-dir", args.gt_dir, "--llm-dir", str(out_dir),
+                "--templates-dir", str(templates_dir), "--out-dir", str(evaluation_dir),
+                "--threshold", str(args.threshold),
+            ]
+            if args.gt_allow_partial:
+                cmd.append("--allow-partial")
+            run(cmd, "Evaluate ground-truth judgments and extracted rules", log)
 
     print(f"\nLog saved to: {log_path}")
 

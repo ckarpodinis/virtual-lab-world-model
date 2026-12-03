@@ -88,7 +88,7 @@ def evaluate(results_dir, ground_truth):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results-dir", required=True, type=Path)
-    parser.add_argument("--ground-truth", default=Path("ground_truth_precedence_rules.json"), type=Path)
+    parser.add_argument("--ground-truth", default=Path("ground_truths/ground_truth_virtual_lab.json"), type=Path)
     parser.add_argument("-o", "--output", type=Path,
                         help="Default: RESULTS_DIR/precedence_evaluation.json")
     args = parser.parse_args()
