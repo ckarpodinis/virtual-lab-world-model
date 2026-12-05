@@ -460,9 +460,6 @@ def main() -> None:
 
         if args.evaluate_ground_truth:
             evaluation_dir = out_dir / "ground_truth_evaluation"
-            if evaluation_dir.exists():
-                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-                evaluation_dir = evaluation_dir / stamp
             cmd = [
                 sys.executable, "-B", str(Path(__file__).with_name("evaluate_ground_truth.py")),
                 "--gt-dir", args.gt_dir, "--llm-dir", str(out_dir),

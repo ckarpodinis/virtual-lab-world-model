@@ -8,6 +8,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -97,12 +98,52 @@ def prepare_output(out_dir, inputs):
         path = path.resolve()
         if path == out_dir or out_dir in path.parents:
             raise ValueError(f"Output directory must not overlap input directory {path}")
-    if out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir())):
-        raise ValueError(f"Output directory must be new or empty: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "llm_rules").mkdir()
-    (out_dir / "gt_rules").mkdir()
     return out_dir
+
+
+def previous_artifacts(out_dir):
+    summary = out_dir / "summary.json"
+    if not summary.exists() and not summary.is_symlink():
+        return set()
+    if summary.resolve() != summary:
+        raise ValueError(f"Report path must not be a link: {summary}")
+    previous = read_json(summary)
+    stems = previous.get("datasets") if isinstance(previous, dict) else None
+    if not isinstance(stems, dict) or "overall" not in previous:
+        raise ValueError(f"Existing summary is not a ground-truth evaluation: {summary}")
+    paths = {Path(name) for name in ("summary.html", "summary.json", "evaluation_config.json")}
+    for stem in stems:
+        if stem in {"", ".", ".."} or Path(stem).name != stem:
+            raise ValueError(f"Invalid dataset name in {summary}: {stem!r}")
+        names = [
+            "judgment_comparison.json", f"{stem}_judgment_diff.html",
+            "preconditions_comparison.json", "preconditions_diff.html",
+            "causal_rules_comparison.json", "causal_rules_diff.html",
+        ]
+        for source in ("llm", "gt"):
+            names.extend(f"{source}_{suffix}" for suffix in (
+                "mdps.jsonl", "world_model.json", "preconditions.json", "rules.json",
+            ))
+            paths.add(Path(f"{source}_rules") / f"{stem}_rules.json")
+        paths.update(Path(stem) / name for name in names)
+    return paths
+
+
+def publish_reports(staging, out_dir, previous):
+    files = {path.relative_to(staging) for path in staging.rglob("*") if path.is_file()}
+    for relative in files | previous:
+        target = out_dir / relative
+        if target.resolve() != target or (target.exists() and not target.is_file()):
+            raise ValueError(f"Invalid evaluation artifact destination: {target}")
+        if relative in files and relative not in previous and target.exists():
+            raise ValueError(f"Evaluation would overwrite an unrelated file: {target}")
+    for directory in sorted(path for path in staging.iterdir() if path.is_dir()):
+        (out_dir / directory.name).mkdir(exist_ok=True)
+    for relative in sorted(previous - files):
+        (out_dir / relative).unlink(missing_ok=True)
+    for relative in sorted(files, key=lambda path: (path.name.startswith("summary."), path)):
+        (staging / relative).replace(out_dir / relative)
 
 
 def evaluate(gt_dir, llm_dir, templates_dir, out_dir, *, threshold=DEFAULT_THRESHOLD,
@@ -125,8 +166,24 @@ def evaluate(gt_dir, llm_dir, templates_dir, out_dir, *, threshold=DEFAULT_THRES
     if gt_dir.resolve() in out_dir.resolve().parents:
         raise ValueError("Generated artifacts must be outside the GT directory")
     out_dir = prepare_output(out_dir, (gt_dir, llm_dir, templates_dir))
-    return evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold,
-                             tuple(ignore_features), allow_partial)
+    lock = out_dir / ".evaluation-in-progress"
+    try:
+        lock.touch(exist_ok=False)
+    except FileExistsError as error:
+        raise ValueError(f"Evaluation output is already locked: {out_dir}") from error
+    try:
+        previous = previous_artifacts(out_dir)
+        with tempfile.TemporaryDirectory(prefix=".evaluation-", dir=out_dir) as temporary:
+            staging = Path(temporary)
+            (staging / "llm_rules").mkdir()
+            (staging / "gt_rules").mkdir()
+            summary = evaluate_datasets(gt_paths, llm_dir, templates, staging, threshold,
+                                        tuple(ignore_features), allow_partial)
+            publish_reports(staging, out_dir, previous)
+    finally:
+        lock.unlink()
+    print(f"Evaluation summary: {out_dir / 'summary.html'}")
+    return summary
 
 
 def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_features,
@@ -227,7 +284,6 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
         print(f"{stem}: no ground-truth annotations")
     write_json(out_dir / "summary.json", summary)
     (out_dir / "summary.html").write_text(summary_html(summary), encoding="utf-8")
-    print(f"Evaluation summary: {out_dir / 'summary.html'}")
     return summary
 
 

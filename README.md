@@ -240,7 +240,7 @@ participate in the normal causal producer lookup.
 
 ### Standalone and integrated commands
 
-Run the standalone command with a new or empty report directory. It uses
+Run the standalone command with a report directory of your choice. It uses
 existing judgments and requires no credentials or network access.
 
 ```bash
@@ -252,7 +252,7 @@ python evaluate_ground_truth.py --gt-dir ground_truths --llm-dir output33_progra
 | `--gt-dir DIR` | Input annotations directory, default `ground_truths` |
 | `--llm-dir DIR` | Input directory for LLM-judged MDPs |
 | `--templates-dir DIR` | Template directory used by both extraction branches |
-| `--out-dir DIR` | A new or empty report directory |
+| `--out-dir DIR` | Report directory, reused on subsequent runs |
 | `--threshold T` | Existing possibilistic applicability threshold, default `0.7` |
 | `--ignore-features FEATURE [FEATURE ...]` | Existing world-model feature filter, empty by default, applied equally to both branches |
 | `--allow-partial` | Allow paired rule extraction on the same matched subset |
@@ -261,7 +261,7 @@ To run the optional evaluation after the normal programmatic pipeline, use
 the following command. `--skip-generate` reuses judged transitions and runs
 the normal extraction steps before evaluation. The normal pipeline writes its
 usual LLM results. The paired evaluation writes to `ground_truth_evaluation/`
-beneath `--out-dir`. Subsequent evaluations use a timestamped subdirectory.
+beneath `--out-dir`. Reruns replace the previous evaluation reports at the same path.
 `--gt-allow-partial` enables the same subset behavior as the standalone option.
 Both evaluation branches use the pipeline's `--threshold`.
 
