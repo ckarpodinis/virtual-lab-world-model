@@ -3,6 +3,12 @@ from action_identity import Canonicalizer
 import glob
 import re
 from collections import defaultdict
+from mdp_candidate_generator import (
+    MOVEMENT_SUBTYPES,
+    infer_state_roles,
+    instantiate_actions,
+    _movement_primary_effect,
+)
 
 
 def normalize_value(v):
@@ -55,6 +61,15 @@ def build_producer_map(template):
     object_id      = template["object"]
     object_id_base = strip_instance_index(object_id)
     source_label   = object_id
+
+    states = infer_state_roles(template)
+
+    movement_actions = [
+        action
+        for action in instantiate_actions(template)
+        if action.get("type") == "interaction"
+        and action.get("subtype") in MOVEMENT_SUBTYPES
+    ]
 
     for action in template["actions"]:
         name   = action["name"]
@@ -126,6 +141,23 @@ def build_producer_map(template):
                             "action": action_str,
                             "source": source_label,
                         }
+
+    # Resolve movement producers using shared template semantics.
+    for action in movement_actions:
+        effects, _ = _movement_primary_effect(
+            action, template, states
+        )
+
+        for variable, value in effects.items():
+            if is_bare_var(variable):
+                qualified = f"{object_id_base}.{variable}"
+            else:
+                qualified = normalize_qualified_var(variable)
+
+            producer[(qualified, normalize_value(value))] = {
+                "action": action["canonical"],
+                "source": source_label,
+            }
 
     return producer
 
