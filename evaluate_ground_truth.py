@@ -52,6 +52,20 @@ def revision():
         return None
 
 
+def build_gt_transition(row, label):
+    result = dict(row)
+
+    result["reward"] = label
+    result["is_noop"] = (
+        row["state"] == row["next_state"]
+    )
+
+    result.pop("reason_code", None)
+    result.pop("reason_short", None)
+
+    return result
+
+
 def extract(mdps, directory, source, template, templates, rules, threshold, ignore_features):
     world = directory / f"{source}_world_model.json"
     preconditions = directory / f"{source}_preconditions.json"
@@ -75,7 +89,10 @@ def extract(mdps, directory, source, template, templates, rules, threshold, igno
 def extract_pair(out_dir, directory, stem, pairs, template, templates, threshold, ignore_features):
     llm_mdps, gt_mdps = (directory / f"{source}_mdps.jsonl" for source in ("llm", "gt"))
     write_jsonl(llm_mdps, (row for _, row, _ in pairs))
-    write_jsonl(gt_mdps, (dict(row, reward=label) for _, row, label in pairs))
+    write_jsonl(
+            gt_mdps,
+            (build_gt_transition(row, label) for _, row, label in pairs)
+    )
     outputs = {}
     for source, mdps in (("llm", llm_mdps), ("gt", gt_mdps)):
         # Keep each collection directly usable by evaluate_precedence.py. Stage raw rule
@@ -196,7 +213,14 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
             *EXTRACTORS, "action_identity.py", "evaluate_ground_truth.py",
             "ground_truth_comparison.py", "ground_truth_reports.py",
         )],
-        "judgment_sources": {"llm": "original reward", "gt": "manual ground_truth substituted into reward"},
+        "judgment_sources": {
+            "llm": "original reward",
+            "gt": (
+                "manual ground_truth substituted into reward; "
+                "LLM reason fields removed; "
+                "is_noop recomputed from state equality"
+            ),
+        },
         "llm_extraction": "recomputed",
     }
     write_json(out_dir / "evaluation_config.json", config)
