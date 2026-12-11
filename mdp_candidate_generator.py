@@ -10,90 +10,104 @@ from itertools import product
 from mdp_generator import DEFAULT_MODELS, call_api, make_client
 
 
+# Shared criteria ensure that representation is the only prompt-level difference
+# between the structured and verbalized versions of this judge.
+JUDGE_DIMENSIONS = (
+    "initial_state_consistency",
+    "action_applicability",
+    "required_effects",
+    "frame_conditions",
+    "successor_state_consistency",
+)
+
+DECOMPOSED_JUDGE_CRITERIA = """
+Judge each candidate exactly as supplied. Do not rewrite, repair, complete, add,
+remove, or replace any part of the transition.
+
+Use the supplied template and the general physical, logical and operational
+knowledge needed to interpret its action semantics. Respect the represented
+state variables, values, objects and components. Do not invent unsupported
+domain-specific rules or assume unrepresented details are known.
+
+For every candidate, evaluate ALL FIVE criteria separately. Give each criterion
+an integer score of 1 if satisfied, or 0 if violated or insufficiently supported.
+Do not stop after the first failure. Do not propagate a failed score to another
+criterion merely because the overall transition is invalid. Multiple criteria
+may independently fail. A score of 0 is not necessarily proof of impossibility.
+
+1. initial_state_consistency -- I(s)
+   Can the initial state consistently exist? Check permitted values and logical,
+   physical and structural relationships among the represented variables in the
+   initial state. Do not check whether the requested action is applicable here.
+   Do not reject a consistent state merely because it is unreachable through
+   the modeled actions or is unsuitable for this action.
+
+2. action_applicability -- P_a(s)
+   Are all requirements for meaningful successful execution of the action
+   satisfied in the initial state? Assess the action and its parameters against
+   the initial state only. Include necessary operational and physical
+   preconditions and action-specific redundancy restrictions. Do not use the
+   proposed successor as evidence that the action was applicable. Do not confuse
+   a required postcondition with a precondition. Do not assign 0 solely because
+   a different criterion failed.
+
+3. required_effects -- E_a(s,s')
+   Does the proposed successor contain every expected represented postcondition
+   and required action effect, including dependent effects, assuming successful
+   execution of the specified action? Assess the effect pattern even if the
+   action is inapplicable. Do not assign 0 merely because a precondition fails.
+   Check missing, incomplete, incorrect or contradictory action-related effects.
+   Do not count changes to unrelated variables here; assess those under criterion 4.
+   Check the effects at the level of abstraction of the template.
+
+4. frame_conditions -- F_a(s,s')
+   Do all variables outside the action's justified effect scope remain unchanged?
+   Consider both direct and legitimate indirect effects. A wrong value of an
+   affected variable is an effect error, not by itself a frame violation.
+   An unchanged transition satisfies the frame conditions.
+
+5. successor_state_consistency -- I(s')
+   Can the successor state consistently exist? Apply the same state consistency
+   criteria as in criterion 1, to the successor alone. Do not reject a consistent
+   successor merely because it cannot be reached by this particular action.
+
+NO-OP POLICY
+A no-op is a transition with no represented state-variable changes. Do not assume
+that all no-ops are valid or that all are invalid. Apply all five criteria.
+If the initial state already satisfies the intended effect and the operation is
+merely redundant under the modeled action semantics, score action_applicability
+as 0. If the required represented postconditions already hold, required_effects
+can still be 1. If a required represented effect is absent in the unchanged
+successor, score required_effects as 0. A meaningful operation can be applicable
+and successful even when its effects are abstracted away or an action is
+legitimately idempotent. Do not require a represented change in those cases.
+The frame_conditions score for a no-op is always 1; the initial and successor
+state consistency scores must be equal because the two states are identical.
+
+Return all five scores for each candidate. The caller computes the final reward
+as 1 if and only if all five scores are 1, and derives the primary reason code.
+Do not return a reward or reason code yourself.
+Return only the JSON requested in the user message.
+"""
+
 JUDGE_SYSTEM_PROMPT = """
-You judge fixed Markov Decision Process transitions.
+You judge fixed Markov Decision Process transitions in structured form.
+Each candidate supplies state, action, next_state and is_noop.
+""" + DECOMPOSED_JUDGE_CRITERIA
 
-For each supplied candidate, evaluate the exact relationship between its initial `state`, its `action`, and its supplied `next_state`.
+VERBALIZED_JUDGE_SYSTEM_PROMPT = """
+You judge fixed Markov Decision Process transitions in controlled natural language.
+Each description supplies an initial state, action and resulting state. Variables
+not described as changing retain their initial values. A description stating that
+no state variables changed represents a no-op.
+""" + DECOMPOSED_JUDGE_CRITERIA
 
-Judge the candidate exactly as supplied. Do not rewrite, repair, complete, add, remove, or replace any part of the transition.
-
-Assign reward `1` only when the complete transition correctly represents successful execution of the action.
-
-Successful execution requires all applicable conditions below:
-
-* every required precondition is satisfied in the initial state;
-* every expected postcondition is satisfied in the next state;
-* every required effect is represented completely;
-* effects that depend on one another are mutually consistent;
-* no unrelated state variable changes;
-* no supplied state change contradicts the action;
-* all state values are permitted by the template;
-* the transition is internally consistent as a whole.
-
-Do not judge success solely from whether the state changed.
-
-A no-op is a transition where `state == next_state`, indicated by `is_noop = true`.
-
-Judge no-ops from the supplied action semantics and template using the same precondition and postcondition criteria as other transitions. Do not assume that all no-ops are valid or that all no-ops are invalid.
-
-For a no-op candidate, do not judge only whether the action could physically be invoked or performed in the initial state. Judge whether the initial state is an appropriate pre-state for the action to realize its intended effect in the modeled procedure.
-
-If the action's intended effect is already satisfied and executing the action therefore does not establish that effect through a meaningful operation, assign reward `0`.
-
-Assign reward `1` only when the action remains meaningfully applicable in that initial state and successful execution is correctly represented by the unchanged state.
-
-A transition may be unsuccessful even when represented values change, if the required preconditions or postconditions are not fully satisfied.
-
-Assign reward `0` when the supplied transition does not establish complete successful execution.
-
-This includes cases where:
-
-* a required precondition is absent;
-* an expected postcondition is missing or incorrect;
-* a required effect is incomplete;
-* dependent effects are inconsistent;
-* an unrelated or unsupported state changes;
-* the transition contradicts the action;
-* the available information is insufficient to confirm successful execution.
-
-Reward `0` does not necessarily mean that the transition is physically impossible. It means that the complete supplied transition does not satisfy the criteria for successful execution.
-
-Use the supplied template as the source of truth for:
-
-* valid state variables and values;
-* action semantics;
-* involved objects and components;
-* represented preconditions, postconditions, and effects.
-
-Do not invent unsupported domain-specific rules.
-
-Do not confuse a value expected after the action with a value required before the action.
-
-Evaluate the whole transition before assigning the reward and `reason_code`.
-
-Allowed `reason_code` values:
-
-* SUCCESS: complete successful execution with a represented state change;
-* VALID_NOOP: meaningful successful execution without a represented state change;
-* INVALID_NOOP: an unchanged transition that does not establish meaningful successful execution;
-* UNMET_PRECONDITION: a required precondition is not satisfied;
-* INCORRECT_EFFECT: an expected effect is incorrect;
-* INCOMPLETE_EFFECT: a required effect is missing or incomplete;
-* UNRELATED_CHANGE: an unrelated or unsupported state variable changes;
-* INCONSISTENT_STATE: state values or dependent effects are inconsistent;
-* INSUFFICIENT_INFORMATION: the supplied information cannot confirm successful execution.
-
-For reward `1`:
-* use SUCCESS when `is_noop = false`;
-* use VALID_NOOP when `is_noop = true`.
-
-For reward `0`:
-* use one of the allowed failure codes;
-* if `is_noop = true`, INVALID_NOOP or a more specific failure code may be used;
-* INVALID_NOOP may only be used when `is_noop = true`;
-* if `is_noop = false`, do not use VALID_NOOP or INVALID_NOOP.
-
-Return only the structured judgments requested in the user message, with no explanation, commentary, markdown, or additional fields.
+DECOMPOSED_JUDGE_OUTPUT = """
+Return only this JSON shape (example values, not default judgments):
+{{"judgments":[{{"id":0,"initial_state_consistency":1,"action_applicability":0,"required_effects":1,"frame_conditions":1,"successor_state_consistency":1}}]}}
+Use each supplied ID exactly once. Every dimension must be an integer 0 or 1.
+Return exactly id and the five dimension scores for each candidate.
+Do not return reward or reason_code; both are computed programmatically. Do not return extra fields.
 """
 
 JUDGE_USER_PROMPT = """
@@ -104,97 +118,7 @@ MDP TEMPLATE
 CANDIDATES
 ----------
 {candidates}
-
-Return only this JSON shape:
-{{"judgments":[{{"id":0,"reward":0,"reason_code":"UNMET_PRECONDITION"}}]}}
-
-Use each supplied ID exactly once.
-
-Reward must be `0` or `1`.
-
-For reward `1`:
-* use VALID_NOOP when `is_noop = true`;
-* use SUCCESS when `is_noop = false`.
-
-For reward `0`:
-* use an allowed failure code;
-* when `is_noop = true`, INVALID_NOOP or a more specific failure code may be used;
-* when `is_noop = false`, do not use INVALID_NOOP.
-
-Do not return any fields other than `id`, `reward`, and `reason_code`.
-"""
-
-
-VERBALIZED_JUDGE_SYSTEM_PROMPT = """
-You judge fixed Markov Decision Process transitions described in controlled natural language.
-
-Each supplied description represents one complete fixed transition consisting of an initial state, an action, and the resulting state.
-
-Judge the transition exactly as described. Do not rewrite, repair, complete, add, remove, or replace any part of the transition.
-
-Assign reward `1` only when the complete transition correctly represents successful execution of the action.
-
-Successful execution requires all applicable conditions below:
-
-* every required precondition is satisfied in the described initial state;
-* every expected postcondition is satisfied in the described resulting state;
-* every required effect is represented completely;
-* effects that depend on one another are mutually consistent;
-* no unrelated state variable changes;
-* no described state change contradicts the action;
-* all described state values are permitted by the supplied template;
-* the transition is internally consistent as a whole.
-
-Do not judge success solely from whether the state changed.
-
-If the description states that no state variables changed, the transition is a no-op.
-
-Judge no-ops from the supplied action semantics and template using the same precondition and postcondition criteria as other transitions.
-
-For a no-op, do not judge only whether the action could physically be invoked or performed in the initial state. Judge whether the described initial state is an appropriate pre-state for the action to realize its intended effect in the modeled procedure.
-
-If the action's intended effect is already satisfied and executing the action therefore does not establish that effect through a meaningful operation, assign reward `0`.
-
-Assign reward `1` to a no-op only when the action remains meaningfully applicable in that initial state and successful execution is correctly represented by the unchanged state.
-
-A transition may be unsuccessful even when represented values change if required preconditions or postconditions are not fully satisfied.
-
-Assign reward `0` when the supplied transition does not establish complete successful execution.
-
-Reward `0` does not necessarily mean that the transition is physically impossible. It means that the complete supplied transition does not satisfy the criteria for successful execution.
-
-Use the supplied template as the source of truth for valid state variables and values, action semantics, involved objects/components, and represented effects.
-
-Do not invent unsupported domain-specific rules.
-
-Do not confuse a value expected after the action with a value required before the action.
-
-Evaluate the whole transition before assigning reward and reason_code.
-
-Allowed `reason_code` values:
-
-* SUCCESS: complete successful execution with a represented state change;
-* VALID_NOOP: meaningful successful execution without a represented state change;
-* INVALID_NOOP: an unchanged transition that does not establish meaningful successful execution;
-* UNMET_PRECONDITION: a required precondition is not satisfied;
-* INCORRECT_EFFECT: an expected effect is incorrect;
-* INCOMPLETE_EFFECT: a required effect is missing or incomplete;
-* UNRELATED_CHANGE: an unrelated or unsupported state variable changes;
-* INCONSISTENT_STATE: state values or dependent effects are inconsistent;
-* INSUFFICIENT_INFORMATION: the supplied information cannot confirm successful execution.
-
-For reward `1`:
-* use SUCCESS when the described transition changes state;
-* use VALID_NOOP when the described transition states that no state variables changed.
-
-For reward `0`:
-* use one of the allowed failure codes;
-* for a described no-op, INVALID_NOOP or a more specific failure code may be used;
-* INVALID_NOOP may only be used for a described no-op;
-* for a described state change, do not use VALID_NOOP or INVALID_NOOP.
-
-Return only the structured judgments requested in the user message, with no explanation, commentary, markdown, or additional fields.
-"""
+""" + DECOMPOSED_JUDGE_OUTPUT
 
 VERBALIZED_JUDGE_USER_PROMPT = """
 MDP TEMPLATE
@@ -204,23 +128,8 @@ MDP TEMPLATE
 VERBALIZED CANDIDATES
 ---------------------
 {candidates}
+""" + DECOMPOSED_JUDGE_OUTPUT
 
-Return only this JSON shape:
-{{"judgments":[{{"id":0,"reward":0,"reason_code":"UNMET_PRECONDITION"}}]}}
-
-Use each supplied ID exactly once.
-Reward must be `0` or `1`.
-
-For reward 1:
-- use VALID_NOOP when the described transition states that no state variables changed;
-- otherwise use SUCCESS.
-
-For reward 0:
-- use an allowed failure code;
-- INVALID_NOOP may be used only for a described no-op transition.
-
-Do not return any fields other than `id`, `reward`, and `reason_code`.
-"""
 
 PERSISTENT_COMPONENT_TYPES = {
     "binary control",
@@ -1010,40 +919,50 @@ JUDGE_REASON_CODES = {
 }
 
 
+def derive_reason_code(scores, is_noop):
+    """Derive a primary diagnostic from validated binary dimension scores."""
+    if all(scores.values()):
+        return "VALID_NOOP" if is_noop else "SUCCESS"
+    if not scores["initial_state_consistency"] or not scores["successor_state_consistency"]:
+        return "INCONSISTENT_STATE"
+    if not scores["action_applicability"]:
+        return "UNMET_PRECONDITION"
+    if not scores["required_effects"]:
+        return "INCORRECT_EFFECT"
+    return "UNRELATED_CHANGE"
+
+
 def parse_judgments(raw, expected_ids, is_noop_by_id):
-    judgments = json.loads(raw).get("judgments", [])
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict) or set(parsed) != {"judgments"}:
+        raise ValueError("expected a JSON object with judgments only")
+    judgments = parsed["judgments"]
+    if not isinstance(judgments, list):
+        raise ValueError("judgments must be a list")
     result = {}
+    fields = {"id", *JUDGE_DIMENSIONS}
     for judgment in judgments:
-        candidate_id = judgment.get("id")
-        reward = judgment.get("reward")
-        reason_code = judgment.get("reason_code")
+        if not isinstance(judgment, dict) or set(judgment) != fields:
+            raise ValueError("each judgment must contain id and all five scores only")
+        candidate_id = judgment["id"]
         if type(candidate_id) is not int or candidate_id not in expected_ids:
             raise ValueError("unexpected judgment ID")
         if candidate_id in result:
             raise ValueError(f"duplicate judgment for ID: {candidate_id}")
-        if type(reward) is not int or reward not in (0, 1):
-            raise ValueError(f"invalid reward for ID: {candidate_id}")
-        if not isinstance(reason_code, str) or reason_code not in JUDGE_REASON_CODES:
-            raise ValueError(f"invalid reason_code for ID: {candidate_id}")
-        if (reward == 1) != (reason_code in {"SUCCESS", "VALID_NOOP"}):
-            raise ValueError(f"reward/reason_code mismatch for ID: {candidate_id}")
-        if (
-            (is_noop_by_id[candidate_id] and reason_code == "SUCCESS")
-            or (not is_noop_by_id[candidate_id]
-                and reason_code in {"VALID_NOOP", "INVALID_NOOP"})
-        ):
-            raise ValueError(
-                f"is_noop/reason_code mismatch for ID: {candidate_id}: "
-                f"is_noop={is_noop_by_id[candidate_id]}, reward={reward}, "
-                f"reason_code={reason_code}; "
-                + ("use VALID_NOOP for reward=1 or INVALID_NOOP or a specific failure code for reward=0"
-                   if is_noop_by_id[candidate_id]
-                   else "use SUCCESS for reward=1 or a non-noop failure code for reward=0")
-            )
-        result[candidate_id] = {"reward": reward, "reason_code": reason_code}
+        scores = {key: judgment[key] for key in JUDGE_DIMENSIONS}
+        for key, value in scores.items():
+            if type(value) is not int or value not in (0, 1):
+                raise ValueError(f"invalid {key} for ID: {candidate_id}")
+        reward = min(scores.values())
+        noop = is_noop_by_id[candidate_id]
+        if noop and (scores["frame_conditions"] != 1 or
+                     scores["initial_state_consistency"] != scores["successor_state_consistency"]):
+            raise ValueError(f"no-op requires frame_conditions=1 and equal state consistency scores for ID: {candidate_id}")
+        reason_code = derive_reason_code(scores, noop)
+        result[candidate_id] = {**scores, "reward": reward, "reason_code": reason_code}
     missing = expected_ids - set(result)
     if missing:
-        raise ValueError(f"missing or invalid judgments for IDs: {sorted(missing)}")
+        raise ValueError(f"missing judgments for IDs: {sorted(missing)}")
     return result
 
 
@@ -1088,7 +1007,7 @@ def judge_candidates(template, candidates, provider, model, batch_size=50,
             try:
                 raw = call_api(
                     client, provider, model, system_prompt, retry_prompt,
-                    max_tokens=4096, temperature=0,
+                    max_tokens=8192, temperature=0,
                 )
                 judgments = parse_judgments(
                     raw, expected_ids, is_noop_by_id,
@@ -1103,7 +1022,7 @@ def judge_candidates(template, candidates, provider, model, batch_size=50,
                     + "\nPrevious response (JSON data):\n"
                     + json.dumps(raw)
                     + "\nRe-evaluate the supplied candidates and return the complete corrected "
-                    "judgments JSON for every ID. Follow all reward and reason_code constraints."
+                    "judgments JSON for every ID. Follow all five score constraints. Do not return reward or reason_code."
                 )
                 print(f"  Invalid judgment response (attempt {attempt + 1}/3): {error}")
         else:
@@ -1189,11 +1108,14 @@ def main():
         item["reward"] for item in transitions
         if item["state"] == item["next_state"]
     )
-    print("Reward policy: binary")
+    print("Reward policy: binary (minimum of five judgment scores)")
     for reward in (1, 0):
         count = reward_counts[reward]
         percentage = 100 * count / len(transitions) if transitions else 0
         print(f"Reward {reward}: {count} ({percentage:.2f}%)")
+    for dimension in JUDGE_DIMENSIONS:
+        counts = Counter(item[dimension] for item in transitions)
+        print(f"{dimension}: {dict(sorted(counts.items(), reverse=True))}")
     print(f"No-op counts by reward: {dict(sorted(noop_counts.items(), reverse=True))}")
     print(f"Saved {len(transitions)} judged transitions to {args.output}")
 
