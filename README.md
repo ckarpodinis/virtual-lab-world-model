@@ -210,8 +210,42 @@ All output is streamed to stdout and saved to the log file simultaneously.
 The offline evaluator measures transition judgment accuracy and tracks how
 judgment differences propagate into preconditions and causal precedence
 records. It runs the existing possibilistic world-model builder, precondition
-extractor, and causal extractor for both sources. The paired MDP files preserve
-the original records in LLM input order. The GT copy changes only the reward.
+extractor, and causal extractor for both sources. The paired MDP files follow
+LLM input order. The evaluator builds the GT branch from the matched manual
+annotation, including its reward, available criterion scores, reason, and error type.
+
+### Reproduce and validate the decomposed benchmark
+
+The approved [oracle specification](ground_truths/oracle_specification.md) defines
+the six MDPs and five independent predicates.
+
+| Score | Predicate |
+|---|---|
+| `initial_state_consistency` | I(s), the state-local invariants of the initial state |
+| `action_applicability` | P_a(s), the action's explicit preconditions in the initial state |
+| `required_effects` | E_a(s,s'), satisfaction of required successor assignments |
+| `frame_conditions` | F_a(s,s'), preservation of variables outside the specified effect scope |
+| `successor_state_consistency` | I(s'), the same invariants applied to the successor |
+
+Each predicate produces integer 0 or 1. The minimum of the five scores is
+the derived reward. The oracle evaluates all five predicates for every
+well-formed supported transition, including no-ops. It operates offline.
+
+```bash
+python annotate_ground_truth.py --gt-dir ground_truths --out-dir ground_truths/decomposed
+```
+
+The repository includes the enriched benchmark in `ground_truths/decomposed/`.
+The utility can reproduce those files while preserving the original fields and
+filenames. It checks all 834 binary labels, the per-MDP benchmark counts,
+repeat-state and repeat-state-action scores, and the no-op properties.
+The benchmark contains 480 no-ops, including four valid direct water pours
+and two valid scale tares. The utility writes `annotation_validation.json`
+with agreement and positive and negative score counts overall and per MDP.
+A regression failure returns a nonzero exit code and records mismatches
+with their scores and applicable rules. A failed validation does not publish
+new enriched datasets. Run `python -m pytest -q` for component fixtures
+and benchmark regression tests.
 
 ### Inputs and matching
 
@@ -226,8 +260,10 @@ Matching uses the complete `(state, action, next_state)` tuple with JSON
 object keys sorted recursively. Array order, value types, and the full action
 string including parameter spelling and order are significant. The evaluator
 pairs identical occurrences by source line order within each identity and
-reports their multiplicities. Conflicting GT labels for one identity exclude
-that identity from scoring and block extraction for the dataset.
+reports their multiplicities. Conflicting GT reward labels or conflicting
+values of any supplied GT criterion exclude the identity from scoring and
+block extraction for the dataset. Binary-only and partially scored records
+can still contribute their available judgments.
 
 Strict mode requires equal transition multiplicities for each paired
 extraction. Judgment diagnostics identify unmatched rows and score unambiguous
@@ -244,7 +280,8 @@ Run the standalone command with a report directory of your choice. It uses
 existing judgments and requires no credentials or network access.
 
 ```bash
-python evaluate_ground_truth.py --gt-dir ground_truths --llm-dir output33_programmatic/results --templates-dir output33_programmatic --out-dir output_gt_evaluation
+python evaluate_ground_truth.py --gt-dir ground_truths/decomposed --llm-dir output34_programmatic/results --templates-dir output34_programmatic --out-dir output34_programmatic/results/ground_truth_evaluation_decomposed
+python evaluate_ground_truth.py --gt-dir ground_truths/decomposed --llm-dir output34_programmatic_verbalized/results --templates-dir output34_programmatic_verbalized --out-dir output34_programmatic_verbalized/results/ground_truth_evaluation_decomposed
 ```
 
 | Option | Effect |
@@ -257,11 +294,14 @@ python evaluate_ground_truth.py --gt-dir ground_truths --llm-dir output33_progra
 | `--ignore-features FEATURE [FEATURE ...]` | Existing world-model feature filter, empty by default, applied equally to both branches |
 | `--allow-partial` | Allow paired rule extraction on the same matched subset |
 
-To run the optional evaluation after the normal programmatic pipeline, use
-the following command. `--skip-generate` reuses judged transitions and runs
-the normal extraction steps before evaluation. The normal pipeline writes its
-usual LLM results. The paired evaluation writes to `ground_truth_evaluation/`
-beneath `--out-dir`. Reruns replace the previous evaluation reports at the same path.
+With `--evaluate-ground-truth`, the programmatic pipeline reads the fixed
+benchmark from `ground_truths/decomposed/`. Use `--gt-dir` to select another
+annotation directory, including `ground_truths/` for the original binary labels.
+Both fresh-judgment and `--skip-generate` runs use the same GT files.
+
+`--skip-generate` reuses saved judgments. The paired evaluation runs after
+the normal extraction steps and writes to `ground_truth_evaluation/` under
+`--out-dir`. Reruns replace the previous evaluation reports at the same path.
 `--gt-allow-partial` enables the same subset behavior as the standalone option.
 Both evaluation branches use the pipeline's `--threshold`.
 
@@ -271,7 +311,7 @@ judgments and checks them against the manual annotations. Strict matching
 blocks paired rule extraction for any dataset whose transitions differ.
 
 ```bash
-python run_pipeline.py --generation-mode programmatic --skip-generate --templates-dir output33_programmatic --out-dir output33_programmatic/results --evaluate-ground-truth --gt-dir ground_truths
+python run_pipeline.py --generation-mode programmatic --skip-generate --templates-dir output34_programmatic --out-dir output34_programmatic/results --evaluate-ground-truth
 ```
 
 ### Reports and metrics
@@ -279,12 +319,15 @@ python run_pipeline.py --generation-mode programmatic --skip-generate --template
 - `summary.html` links to per-MDP judgment and rule reports. `summary.json`
   records inputs, coverage, metrics, errors, and aggregate rule counts.
   `evaluation_config.json` records the threshold, feature filter, source
-  hashes, template hashes, and repository revision when available.
+  hashes, template hashes, oracle specification fingerprint, and repository
+  revision when available.
 - Each subject directory contains the paired judged MDPs, world models, and
   preconditions. `judgment_comparison.json` includes matched and unmatched
   rows, duplicate diagnostics, and confusion counts grouped by action and
-  GT error type. `<stem>_judgment_diff.html` offers disagreement, false
-  positive, false negative, action, error type, and text filters.
+  GT error type. `<stem>_judgment_diff.html` includes the five scores on
+  both sides and highlights criterion disagreements even when reward agrees.
+  Filter by action, no-op status, overall outcome, criterion, component
+  agreement, original GT error type, or text.
 - `preconditions_comparison.json` and `causal_rules_comparison.json` retain
   paired rule records and evidence fields emitted by the extractors. The
   corresponding HTML shows common, one-sided, and changed rules.
@@ -308,6 +351,35 @@ invalid label on a GT-valid transition. Accuracy is
 are JSON `null` and display as **Undefined** in HTML. Overall metrics sum
 counts before calculating rates. Coverage divides the matched count by the
 number of labeled transitions on each side.
+
+Criterion metrics pool confusion counts across MDPs and also break them
+down by MDP, exact action, no-op status, and original GT error category.
+A criterion contributes to its confusion matrix only where both matched
+scores are available. GT support counts the evaluated positives and negatives.
+JSON also includes all supplied positive and negative GT scores. Evaluation
+coverage divides the number of comparable pairs by the number of aligned
+report rows, including unmatched occurrences. A historical binary-only
+experiment still provides reward metrics. Its missing component metrics
+show as unavailable.
+
+For overall reward false positives, **share of all FP** divides a category's
+FP count by all false positives in the selected scope. **FP rate within
+category** divides it by the category's matched GT negatives. Both are
+reported for all transitions, no-ops, and state-changing transitions.
+The original GT categories record one prioritized diagnosis per row.
+The independent failure counts include every criterion scored zero, so a
+transition can contribute to multiple categories of failure and the shares
+can exceed 100% in total.
+
+Repeated-judgment diagnostics group exact states within an MDP across both
+transition positions, and group exact initial-state/action pairs within an
+MDP across successors. The group-size histogram counts scored LLM
+appearances per group, including each scored position of a no-op in the
+state analysis. The contradiction rate is the fraction of groups with
+multiple scores that contain both 0 and 1. Unique-group accuracy compares
+groups with one distinct LLM score and one distinct GT score. Conflicting
+groups appear in the diagnostics and are excluded from that accuracy.
+The evaluator does not vote across conflicting scores.
 
 ### Interpreting the results
 

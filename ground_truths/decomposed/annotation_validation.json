@@ -1,0 +1,248 @@
+{
+  "overall": {
+    "candidates": 834,
+    "valid": 125,
+    "invalid": 709,
+    "noops": 480,
+    "valid_noops": 6,
+    "agreement": 834,
+    "criteria": {
+      "initial_state_consistency": {
+        "positive": 663,
+        "negative": 171
+      },
+      "action_applicability": {
+        "positive": 338,
+        "negative": 496
+      },
+      "required_effects": {
+        "positive": 476,
+        "negative": 358
+      },
+      "frame_conditions": {
+        "positive": 782,
+        "negative": 52
+      },
+      "successor_state_consistency": {
+        "positive": 663,
+        "negative": 171
+      }
+    }
+  },
+  "datasets": {
+    "container_cuso4_bottle_0": {
+      "candidates": 50,
+      "valid": 14,
+      "invalid": 36,
+      "noops": 32,
+      "valid_noops": 0,
+      "valid_noop_details": [],
+      "agreement": 50,
+      "criteria": {
+        "initial_state_consistency": {
+          "positive": 50,
+          "negative": 0
+        },
+        "action_applicability": {
+          "positive": 28,
+          "negative": 22
+        },
+        "required_effects": {
+          "positive": 32,
+          "negative": 18
+        },
+        "frame_conditions": {
+          "positive": 50,
+          "negative": 0
+        },
+        "successor_state_consistency": {
+          "positive": 50,
+          "negative": 0
+        }
+      }
+    },
+    "container_nahco3_bottle_0": {
+      "candidates": 50,
+      "valid": 14,
+      "invalid": 36,
+      "noops": 32,
+      "valid_noops": 0,
+      "valid_noop_details": [],
+      "agreement": 50,
+      "criteria": {
+        "initial_state_consistency": {
+          "positive": 50,
+          "negative": 0
+        },
+        "action_applicability": {
+          "positive": 28,
+          "negative": 22
+        },
+        "required_effects": {
+          "positive": 32,
+          "negative": 18
+        },
+        "frame_conditions": {
+          "positive": 50,
+          "negative": 0
+        },
+        "successor_state_consistency": {
+          "positive": 50,
+          "negative": 0
+        }
+      }
+    },
+    "container_ddh2o_bottle_0": {
+      "candidates": 124,
+      "valid": 30,
+      "invalid": 94,
+      "noops": 80,
+      "valid_noops": 4,
+      "valid_noop_details": [
+        {
+          "line": 78,
+          "action": "pour(material=material:double-distiller_water, source_object=container:ddh2o_bottle[0], target_object=tool:erlenmeyer_flask)"
+        },
+        {
+          "line": 93,
+          "action": "pour(material=material:double-distiller_water, source_object=container:ddh2o_bottle[0], target_object=tool:erlenmeyer_flask)"
+        },
+        {
+          "line": 109,
+          "action": "pour(material=material:double-distiller_water, source_object=container:ddh2o_bottle[0], target_object=tool:erlenmeyer_flask)"
+        },
+        {
+          "line": 124,
+          "action": "pour(material=material:double-distiller_water, source_object=container:ddh2o_bottle[0], target_object=tool:erlenmeyer_flask)"
+        }
+      ],
+      "agreement": 124,
+      "criteria": {
+        "initial_state_consistency": {
+          "positive": 124,
+          "negative": 0
+        },
+        "action_applicability": {
+          "positive": 56,
+          "negative": 68
+        },
+        "required_effects": {
+          "positive": 80,
+          "negative": 44
+        },
+        "frame_conditions": {
+          "positive": 124,
+          "negative": 0
+        },
+        "successor_state_consistency": {
+          "positive": 124,
+          "negative": 0
+        }
+      }
+    },
+    "instrument_electronic_pipette_0": {
+      "candidates": 100,
+      "valid": 18,
+      "invalid": 82,
+      "noops": 64,
+      "valid_noops": 0,
+      "valid_noop_details": [],
+      "agreement": 100,
+      "criteria": {
+        "initial_state_consistency": {
+          "positive": 100,
+          "negative": 0
+        },
+        "action_applicability": {
+          "positive": 36,
+          "negative": 64
+        },
+        "required_effects": {
+          "positive": 64,
+          "negative": 36
+        },
+        "frame_conditions": {
+          "positive": 100,
+          "negative": 0
+        },
+        "successor_state_consistency": {
+          "positive": 100,
+          "negative": 0
+        }
+      }
+    },
+    "instrument_electronic_scale_0": {
+      "candidates": 174,
+      "valid": 11,
+      "invalid": 163,
+      "noops": 48,
+      "valid_noops": 2,
+      "valid_noop_details": [
+        {
+          "line": 122,
+          "action": "tare_button.press()"
+        },
+        {
+          "line": 137,
+          "action": "tare_button.press()"
+        }
+      ],
+      "agreement": 174,
+      "criteria": {
+        "initial_state_consistency": {
+          "positive": 87,
+          "negative": 87
+        },
+        "action_applicability": {
+          "positive": 84,
+          "negative": 90
+        },
+        "required_effects": {
+          "positive": 52,
+          "negative": 122
+        },
+        "frame_conditions": {
+          "positive": 138,
+          "negative": 36
+        },
+        "successor_state_consistency": {
+          "positive": 87,
+          "negative": 87
+        }
+      }
+    },
+    "instrument_magnetic_stirrer_0": {
+      "candidates": 336,
+      "valid": 38,
+      "invalid": 298,
+      "noops": 224,
+      "valid_noops": 0,
+      "valid_noop_details": [],
+      "agreement": 336,
+      "criteria": {
+        "initial_state_consistency": {
+          "positive": 252,
+          "negative": 84
+        },
+        "action_applicability": {
+          "positive": 106,
+          "negative": 230
+        },
+        "required_effects": {
+          "positive": 216,
+          "negative": 120
+        },
+        "frame_conditions": {
+          "positive": 320,
+          "negative": 16
+        },
+        "successor_state_consistency": {
+          "positive": 252,
+          "negative": 84
+        }
+      }
+    }
+  },
+  "disagreements": [],
+  "regression_errors": []
+}

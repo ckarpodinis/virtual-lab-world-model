@@ -15,6 +15,8 @@ tr[data-k="agreement"] td:first-child{border-left:4px solid #17643d}
 tr[data-k="FP"] td:first-child{border-left:4px solid #a52a35}
 tr[data-k="FN"] td:first-child{border-left:4px solid #946000}
 .changed{font-weight:bold;text-decoration:underline}
+.component-disagreement{background:#fff3e7;color:#823854;font-weight:bold}
+.component{display:block;white-space:nowrap}
 .rule-status{font-weight:bold}
 tr[data-k="llm_only"] .rule-status{color:#754600}
 tr[data-k="gt_only"] .rule-status{color:#175a84}
@@ -37,11 +39,18 @@ function filter() {
   const values = new FormData(form);
   const kind = values.get('kind');
   const search = (values.get('search') || '').toLowerCase();
+  const criterion = values.get('criterion');
+  const component = values.get('component');
   let visible = 0;
   for (const row of rows) {
     const matchesKind = !kind || row.dataset.k === kind ||
       (kind === 'disagreement' && ['FP', 'FN'].includes(row.dataset.k));
-    row.hidden = !matchesKind || ['action', 'error'].some(
+    const scores = row.dataset.components ? JSON.parse(row.dataset.components) : {};
+    const outcomes = criterion ? [scores[criterion]] : Object.values(scores);
+    const matchesComponent = outcomes.some(outcome => outcome && (!component ||
+      (component === 'agreement' ? ['TP', 'TN'].includes(outcome) : ['FP', 'FN'].includes(outcome))));
+    row.hidden = !matchesKind || ((criterion || component) && !matchesComponent) ||
+      ['action', 'error', 'transition', 'outcome'].some(
       key => values.get(key) && values.get(key) !== row.dataset[key]
     ) || !row.textContent.toLowerCase().includes(search);
     if (!row.hidden) visible++;
@@ -92,7 +101,8 @@ def cells(values):
 def format_metric(key, value):
     if value is None:
         return "Undefined"
-    if key in {"accuracy", "precision", "recall", "f1", "llm_coverage", "gt_coverage"}:
+    if (key in {"accuracy", "precision", "recall", "f1", "llm_coverage", "gt_coverage",
+                "evaluation_coverage"} or key.endswith("_rate") or key.startswith("fraction_")):
         return f"{value:.2%}"
     return str(value)
 
@@ -151,6 +161,98 @@ def state_html(state, before=None):
     return "<br>".join(rows)
 
 
+CRITERION_LABELS = {
+    "initial_state_consistency": "Initial state consistency",
+    "action_applicability": "Action applicability",
+    "required_effects": "Required effects",
+    "frame_conditions": "Frame conditions",
+    "successor_state_consistency": "Successor state consistency",
+}
+
+COMPONENT_COLUMNS = {
+    "TP": "TP", "TN": "TN", "FP": "FP", "FN": "FN", "accuracy": "Accuracy",
+    "precision": "Precision", "recall": "Recall", "f1": "F1",
+    "false_positive_rate": "FP rate", "false_negative_rate": "FN rate",
+    "gt_positive_support": "GT positive support", "gt_negative_support": "GT negative support",
+    "evaluation_coverage": "Coverage", "status": "Status",
+}
+
+
+def criterion_table(entries):
+    rows = []
+    for group, scores in entries:
+        for field, score in scores.items():
+            values = [html(group), html(CRITERION_LABELS[field])]
+            values.extend(format_metric(key, score[key]) for key in COMPONENT_COLUMNS)
+            rows.append("<tr>" + cells(values) + "</tr>")
+    return table(["Scope", "Criterion", *COMPONENT_COLUMNS.values()], rows)
+
+
+def false_positive_table(analysis):
+    entries = []
+    for name, result in analysis["original_error_categories"].items():
+        entries.append("<tr>" + cells([
+            html(name), str(result["fp"]), str(result["matched_gt_negative"]),
+            format_metric("fraction_of_all_fp", result["fraction_of_all_fp"]),
+            format_metric("within_category_fp_rate", result["within_category_fp_rate"]),
+        ]) + "</tr>")
+    original = table(["Original GT error category", "FP count", "Matched GT negatives",
+                      "Share of all FP", "FP rate within category"], entries)
+    entries = []
+    for field, result in analysis["overlapping_violations"].items():
+        entries.append("<tr>" + cells([
+            html(CRITERION_LABELS[field]), str(result["gt_failures"]), str(result["gt_labeled"]),
+            format_metric("fraction_of_labeled_gt", result["fraction_of_labeled_gt"]),
+            str(result["fp_with_failure"]), str(result["fp_with_gt_score"]),
+            format_metric("fraction_of_all_fp", result["fraction_of_all_fp"]),
+        ]) + "</tr>")
+    return (f"<p>Overall reward false positives: {analysis['total_fp']}</p>" + original
+            + "<p>Independent violations can overlap. Their shares can sum to more than 100%.</p>"
+            + table(["Criterion", "GT failures", "GT scores available", "GT failure share",
+                     "FP with GT failure", "FP with GT score", "Share of all FP"], entries))
+
+
+def repeated_table(results):
+    entries = []
+    for name, result in results.items():
+        scores = result["unique_group_metrics"]
+        group_sizes = ", ".join(f"{size}: {count}" for size, count in result["group_sizes"].items())
+        entries.append("<tr>" + cells([
+            html(name.replace("_", " ")), str(result["unique_groups"]), str(result["scored_groups"]),
+            str(result["repeated_groups"]), str(result["contradictory_groups"]),
+            format_metric("contradiction_rate", result["contradiction_rate"]),
+            html(group_sizes), str(scores["matched"]), format_metric("accuracy", scores["accuracy"]),
+            f"<details><summary>Conflicting groups</summary><pre>{pretty(result['conflicts'])}</pre></details>"
+            f"<details><summary>GT conflicts</summary><pre>{pretty(result['gt_conflicts'])}</pre></details>",
+        ]) + "</tr>")
+    return table(["Grouping", "Unique groups", "Scored groups", "Repeated groups",
+                  "Contradictory groups", "Contradiction rate", "Group sizes (size: count)",
+                  "Groups compared with GT", "Unique-group accuracy", "Conflict details"], entries)
+
+
+def diagnostics_html(diagnostics, dataset_entries=()):
+    if not diagnostics:
+        return ""
+    content = "<h2>Independent criterion metrics</h2>"
+    content += ("<p>Support counts evaluated pairs. Coverage is the share of aligned report rows "
+                "with both scores available. Score 1 is the positive class.</p>")
+    content += criterion_table([("Overall", diagnostics["criteria"]), *dataset_entries])
+    for key, title in (("by_action", "By action"), ("by_transition_type", "By transition type"),
+                       ("by_error_type", "By original GT category")):
+        content += (f"<details><summary>{title}</summary>"
+                    + criterion_table(diagnostics[key].items()) + "</details>")
+    content += "<h2>False-positive distributions and rates</h2>"
+    content += false_positive_table(diagnostics["reward_error_analysis"])
+    for kind, analysis in diagnostics["reward_by_transition_type"].items():
+        content += f"<details><summary>{html(kind.replace('_', ' '))}</summary>"
+        content += false_positive_table(analysis) + "</details>"
+    content += "<h2>Repeated LLM judgments</h2>"
+    content += ("<p>Group sizes count scored appearances. The contradiction rate uses groups "
+                "with multiple LLM scores. Unique-group accuracy uses groups with a single "
+                "distinct score on each side.</p>")
+    return content + repeated_table(diagnostics["repeated_judgments"])
+
+
 def judgment_html(stem, report):
     rows = report["transitions"]
     kinds = [("disagreement", "Disagreements"), ("agreement", "Agreements"),
@@ -159,13 +261,19 @@ def judgment_html(stem, report):
              ("conflicting_gt", "Conflicting GT")]
 
     def action_name(row):
-        return row["action"].split("(", 1)[0].removeprefix("tool:")
+        return row["action"]
 
     actions = sorted({action_name(row) for row in rows})
     errors = sorted({row["error_type"] for row in rows if row["error_type"]})
     filters = controls([select("kind", "Judgment", kinds),
                         select("action", "Action", [(val, val) for val in actions]),
-                        select("error", "GT error type", [(val, val) for val in errors])])
+                        select("error", "GT error type", [(val, val) for val in errors]),
+                        select("transition", "Transition type",
+                               [("no_op", "No-op"), ("state_changing", "State-changing")]),
+                        select("outcome", "Overall outcome", [(val, val) for val in ("TP", "TN", "FP", "FN")]),
+                        select("criterion", "Criterion with scores on both sides", CRITERION_LABELS.items()),
+                        select("component", "Component comparison",
+                               [("agreement", "Agreement"), ("disagreement", "Disagreement")])])
 
     def label(value):
         return {0: "0 — Invalid", 1: "1 — Valid", None: "—"}[value]
@@ -181,13 +289,26 @@ def judgment_html(stem, report):
         reason = "<br>".join(html(metadata[key]) for key in
                              ("reason", "explanation", "reason_code", "verbalized_transition")
                              if metadata.get(key))
+        components = []
+        for field, criterion_label in CRITERION_LABELS.items():
+            gt = row["gt_scores"].get(field, "N/A")
+            llm = row["llm_scores"].get(field, "N/A")
+            classification = row["component_classifications"][field]
+            style = " component-disagreement" if classification in ("FP", "FN") else ""
+            components.append(f'<span class="component{style}">{criterion_label} '
+                              f'? GT {html(gt)} / LLM {html(llm)}</span>')
         values = [lines, html(row["action"]), state_html(row["state"]),
                   state_html(row["next_state"], row["state"]),
                   label(row["reward"]), label(row["ground_truth"]), html(outcome),
+                  "No-op" if row["is_noop"] else "State-changing", "".join(components),
                   html(row["reason"] or "") + f"<br><small>{html(row['error_type'] or '')}</small>",
                   reason]
         rendered.append(f'<tr data-k="{html(kind)}" data-action="{html(action_name(row))}" '
-                        f'data-error="{html(row["error_type"] or "")}">{cells(values)}</tr>')
+                        f'data-error="{html(row["error_type"] or "")}" '
+                        f'data-transition="{row["transition_type"]}" '
+                        f'data-outcome="{row["classification"] or ""}" '
+                        f'data-components="{html(json.dumps(row["component_classifications"]))}">'
+                        f'{cells(values)}</tr>')
 
     diagnostics = ""
     if report["duplicates"]:
@@ -196,8 +317,10 @@ def judgment_html(stem, report):
     return page(f"{stem} — judgment differences", diagnostics
                 + "<p>Line numbers refer to the original JSONL files. Underlined successor values indicate changes.</p>"
                 + filters + table(["Line", "Action and parameters", "Initial state", "Successor state",
-                                   "LLM judgment", "GT judgment", "Comparison", "GT reason / error type",
+                                   "LLM judgment", "GT judgment", "Comparison", "Transition type",
+                                   "Component scores", "GT reason / error type",
                                    "LLM explanation / reason code"], rendered)
+                + diagnostics_html(report.get("diagnostics"))
                 + f"<script>{FILTER}</script>")
 
 
@@ -332,11 +455,14 @@ def summary_html(summary):
         for name, counts in summary["rules"].items() if name in rule_labels
     ])
     overall = summary["overall"]
+    dataset_entries = [(stem, item["criteria"]) for stem, item in summary["datasets"].items()
+                       if "criteria" in item]
     return page("Ground-truth evaluation", metric_cards(overall)
                 + metric_breakdown(overall)
                 + f"<p>Templates without GT annotations · {html(missing)}</p>"
                 + table(["MDP", "Extraction status", "Reports", "LLM", "GT", "Matched",
                          "Unmatched LLM", "Unmatched GT", "Agreements", "Disagreements",
                          "Accuracy", "Precision", "Recall", "F1"], rows)
+                + diagnostics_html(summary.get("diagnostics"), dataset_entries)
                 + f"<h2>Rule comparison totals</h2>{rule_counts}")
 

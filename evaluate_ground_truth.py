@@ -13,8 +13,8 @@ from collections import Counter
 from pathlib import Path
 
 from ground_truth_comparison import (
-    COUNT_KEYS, compare_causal_rules, compare_preconditions, grouped_metrics, match_transitions,
-    metrics, read_jsonl, summarize,
+    COUNT_KEYS, FIELDS, compare_causal_rules, compare_preconditions, component_scores,
+    grouped_metrics, judgment_diagnostics, match_transitions, metrics, read_jsonl, summarize,
 )
 from ground_truth_reports import judgment_html, rules_html, summary_html
 from run_pipeline import DEFAULT_THRESHOLD
@@ -52,18 +52,14 @@ def revision():
         return None
 
 
-def build_gt_transition(row, label):
-    result = dict(row)
-
-    result["reward"] = label
-    result["is_noop"] = (
-        row["state"] == row["next_state"]
-    )
-
-    result.pop("reason_code", None)
-    result.pop("reason_short", None)
-
-    return result
+def build_gt_transition(annotation):
+    return {
+        **{field: annotation[field] for field in FIELDS},
+        "reward": annotation["ground_truth"],
+        "is_noop": annotation["state"] == annotation["next_state"],
+        **component_scores(annotation),
+        **{field: annotation[field] for field in ("reason", "error_type") if field in annotation},
+    }
 
 
 def extract(mdps, directory, source, template, templates, rules, threshold, ignore_features):
@@ -91,7 +87,7 @@ def extract_pair(out_dir, directory, stem, pairs, template, templates, threshold
     write_jsonl(llm_mdps, (row for _, row, _ in pairs))
     write_jsonl(
             gt_mdps,
-            (build_gt_transition(row, label) for _, row, label in pairs)
+            (build_gt_transition(annotation) for _, _, annotation in pairs)
     )
     outputs = {}
     for source, mdps in (("llm", llm_mdps), ("gt", gt_mdps)):
@@ -209,17 +205,15 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
         "repository_revision": revision(), "python_version": sys.version.split()[0],
         "threshold": threshold, "ignore_features": ignore_features, "allow_partial": allow_partial,
         "templates": [fingerprint(path) for path in templates.values()],
+        "oracle_specification": fingerprint(ROOT / "ground_truths/oracle_specification.md"),
+        "gt_datasets": [fingerprint(path) for path in gt_paths.values()],
         "implementation": [fingerprint(ROOT / name) for name in (
             *EXTRACTORS, "action_identity.py", "evaluate_ground_truth.py",
-            "ground_truth_comparison.py", "ground_truth_reports.py",
+            "ground_truth_comparison.py", "ground_truth_reports.py", "ground_truth_oracles.py",
         )],
         "judgment_sources": {
             "llm": "original reward",
-            "gt": (
-                "manual ground_truth substituted into reward; "
-                "LLM reason fields removed; "
-                "is_noop recomputed from state equality"
-            ),
+            "gt": "manual labels, component scores and diagnostics from GT annotations",
         },
         "llm_extraction": "recomputed",
     }
@@ -246,6 +240,8 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
             gt = read_jsonl(gt_path, "ground_truth")
             llm = read_jsonl(llm_path, "reward") if has_llm else []
             rows, pairs, duplicates = match_transitions(llm, gt)
+            for row in rows:
+                row['mdp'] = stem
             all_rows.extend(rows)
             counts = summarize(rows)
             conflicts = sum(group["conflicting_gt"] for group in duplicates)
@@ -254,7 +250,9 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
                         conflicting_gt_identities=conflicts,
                         judgment_coverage="full" if not unmatched and pairs else
                         "matched_subset" if pairs else "none")
-            report = dict(metrics=counts, transitions=rows, duplicates=duplicates,
+            diagnostics = judgment_diagnostics(rows)
+            item['criteria'] = diagnostics['criteria']
+            report = dict(metrics=counts, transitions=rows, duplicates=duplicates, diagnostics=diagnostics,
                           by_action=grouped_metrics(rows, "action"),
                           by_error_type=grouped_metrics(rows, "error_type"))
             write_json(directory / "judgment_comparison.json", report)
@@ -301,6 +299,7 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
 
     summary["overall"] = metrics({key: sum(item["metrics"][key] for item in summary["datasets"].values())
                                   for key in COUNT_KEYS})
+    summary["diagnostics"] = judgment_diagnostics(all_rows)
     summary["by_action"] = grouped_metrics(all_rows, "action")
     summary["by_error_type"] = grouped_metrics(all_rows, "error_type")
     summary["rules"] = {name: dict(counts) for name, counts in rule_totals.items()}

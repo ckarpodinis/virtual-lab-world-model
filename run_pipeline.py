@@ -357,8 +357,9 @@ def main() -> None:
 
     parser.add_argument("--evaluate-ground-truth", action="store_true",
                         help="After programmatic extraction, compare outputs with manual judgments.")
-    parser.add_argument("--gt-dir", default="ground_truths",
-                        help="Directory containing *_ground_truth.jsonl files.")
+    parser.add_argument("--gt-dir",
+                        default=str(Path(__file__).resolve().parent / "ground_truths" / "decomposed"),
+                        help="GT annotations directory (default: ground_truths/decomposed).")
     parser.add_argument("--gt-allow-partial", action="store_true",
                         help="Use the same matched subset for both evaluation branches.")
 
