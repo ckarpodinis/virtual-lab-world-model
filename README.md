@@ -175,6 +175,15 @@ In programmatic mode, `*_candidates.jsonl` stores the unjudged candidates and
 reports full Cartesian, invariant-filtering, structural-filtering,
 deduplication, no-op, per-action, and per-category counts.
 
+The possibilistic world model takes the maximum reward across all supplied
+successors for each state-action pair, including unchanged successors. The
+pair is applicable when this maximum meets the threshold. Preconditions use
+the aggregated applicability of each pair for direct and coupled contrasts.
+The world model retains `is_noop` and `reason_code` as transition diagnostics.
+Use `--skip-generate` to rebuild world models and rules from saved judgments
+offline. Rebuild any world models produced with the earlier no-op handling
+from their original `*_mdps.jsonl` files.
+
 Runs all steps for every `*_mdp_template.json` found in `--templates-dir`.
 
 | Argument | Description |
@@ -188,6 +197,7 @@ Runs all steps for every `*_mdp_template.json` found in `--templates-dir`.
 | `--out-dir DIR` | Directory for all output files (default: current directory) |
 | `--log-file FILE` | Log file path (default: `pipeline.log` inside `--out-dir`) |
 | `--skip-generate` | Skip step 1 and reuse existing `*_mdps.jsonl` files |
+| `--exclude-noops` | Exclude unchanged successors during programmatic candidate generation |
 
 ### Examples
 
@@ -341,9 +351,8 @@ python run_pipeline.py --generation-mode programmatic --skip-generate --template
 - `gt_rules/` and `llm_rules/` contain separate collections in the existing
   causal output format, with their original file naming convention.
 
-Judgment scores cover all matched rows, including no-ops that the rule
-extractors handle as auxiliary evidence. The positive class is a valid
-transition. TP and TN are matching valid and invalid labels respectively.
+Judgment scores cover all matched rows, including no-ops. The positive class
+is a valid transition. TP and TN are matching valid and invalid labels respectively.
 FP counts an LLM valid label on a GT-invalid transition, and FN counts an LLM
 invalid label on a GT-valid transition. Accuracy is
 `(TP + TN) / matched`, precision is `TP / (TP + FP)`, recall is

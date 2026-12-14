@@ -20,8 +20,7 @@ def build_possibilistic_world_model(filename, ignore_features, threshold):
             reward = transition.get("reward", 0)
             key = json.dumps([state, action], sort_keys=True, separators=(",", ":"))
             group = groups.setdefault(key, {
-                "state": state, "action": action, "rewards": [], "transitions": [],
-                "auxiliary_noops": []
+                "state": state, "action": action, "transitions": [],
             })
             # Determine no-op status before feature filtering: ignored effects
             # must not turn a state-changing candidate into a no-op.
@@ -32,22 +31,16 @@ def build_possibilistic_world_model(filename, ignore_features, threshold):
                         "is_noop": is_noop}
             if "reason_code" in transition:
                 evidence["reason_code"] = transition["reason_code"]
-            if is_noop:
-                group["auxiliary_noops"].append(evidence)
-            else:
-                group["rewards"].append(reward)
-                group["transitions"].append(evidence)
+            group["transitions"].append(evidence)
 
     model = []
     for group in groups.values():
-        possibility = max(group["rewards"], default=0)
+        possibility = max(candidate["reward"] for candidate in group["transitions"])
         model.append({
             "state": group["state"],
             "action": group["action"],
             "possibility": possibility,
-            "applicable": bool(group["rewards"]) and possibility >= threshold,
-            "has_state_changing_candidates": bool(group["rewards"]),
-            "auxiliary_noops": group["auxiliary_noops"],
+            "applicable": possibility >= threshold,
             "transitions": group["transitions"],
         })
     return model
