@@ -36,11 +36,14 @@ criterion merely because the overall transition is invalid. Multiple criteria
 may independently fail. A score of 0 is not necessarily proof of impossibility.
 
 1. initial_state_consistency -- I(s)
-   Can the initial state consistently exist? Check permitted values and logical,
-   physical and structural relationships among the represented variables in the
-   initial state. Do not check whether the requested action is applicable here.
-   Do not reject a consistent state merely because it is unreachable through
-   the modeled actions or is unsuitable for this action.
+   Can all represented state-variable values coexist consistently?
+   Check both individual value validity and logical, physical,
+   functional and structural dependencies between variables.
+   Actively identify contradictory combinations of values, even
+   when each individual value is permitted by the template.
+   Individual value validity does not imply joint state consistency.
+   Evaluate the state independently of the action, successor state
+   and reachability. Do not introduce unsupported domain constraints.
 
 2. action_applicability -- P_a(s)
    Are all requirements for meaningful successful execution of the action
@@ -67,9 +70,9 @@ may independently fail. A score of 0 is not necessarily proof of impossibility.
    An unchanged transition satisfies the frame conditions.
 
 5. successor_state_consistency -- I(s')
-   Can the successor state consistently exist? Apply the same state consistency
-   criteria as in criterion 1, to the successor alone. Do not reject a consistent
-   successor merely because it cannot be reached by this particular action.
+   Apply exactly the same consistency criteria to the successor state, independently 
+   of the initial state and action. Identical states must receive identical consistency 
+   scores.
 
 NO-OP POLICY
 A no-op is a transition with no represented state-variable changes. Do not assume
