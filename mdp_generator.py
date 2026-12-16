@@ -33,19 +33,30 @@ def call_api(client, provider: str, model: str, system: str, user: str,
         )
         return response.content[0].text
     else:
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
+        kwargs = {
+            "model": model,
+            "messages": [
                 {"role": "system", "content": system},
-                {"role": "user",   "content": user}
+                {"role": "user", "content": user}
             ],
-            response_format={"type": "json_object"},
-            max_tokens=max_tokens,
-            temperature=temperature,
-            user=str(uuid.uuid4())
-        )
-        return response.choices[0].message.content
+            "response_format": {"type": "json_object"},
+            "user": str(uuid.uuid4())
+        }
 
+        if model.startswith("gpt-5.6"):
+            kwargs.update({
+                "max_completion_tokens": max_tokens,
+                "reasoning_effort": "medium"
+            })
+        else:
+            kwargs.update({
+                "max_tokens": max_tokens,
+                "temperature": temperature
+            })
+
+        response = client.chat.completions.create(**kwargs)
+
+        return response.choices[0].message.content
 
 def build_valid_actions(template):
     """Build the set of canonical valid action strings from the template.
