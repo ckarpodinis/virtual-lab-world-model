@@ -50,16 +50,30 @@ function filter() {
     const matchesComponent = outcomes.some(outcome => outcome && (!component ||
       (component === 'agreement' ? ['TP', 'TN'].includes(outcome) : ['FP', 'FN'].includes(outcome))));
     row.hidden = !matchesKind || ((criterion || component) && !matchesComponent) ||
-      ['action', 'error', 'transition', 'outcome'].some(
+      ['action', 'error', 'transition', 'outcome', 'compensation'].some(
       key => values.get(key) && values.get(key) !== row.dataset[key]
     ) || !row.textContent.toLowerCase().includes(search);
     if (!row.hidden) visible++;
   }
   count.textContent = visible + ' / ' + rows.length + ' shown';
 }
+function openLinkedDetails() {
+  const target = document.getElementById(location.hash.slice(1));
+  if (!target) return;
+  for (let node = target; node; node = node.parentElement) {
+    if (node.tagName === 'DETAILS') node.open = true;
+  }
+  if (target.hidden) {
+    form.reset();
+    filter();
+  }
+  target.scrollIntoView();
+}
+window.addEventListener('hashchange', openLinkedDetails);
 form.addEventListener('input', filter);
 form.addEventListener('submit', event => event.preventDefault());
 filter();
+openLinkedDetails();
 """
 
 STATE_LABELS = {
@@ -253,6 +267,196 @@ def diagnostics_html(diagnostics, dataset_entries=()):
     return content + repeated_table(diagnostics["repeated_judgments"])
 
 
+PROPAGATION_TITLE = "Criterion Error Propagation and Compensation"
+
+
+def diagnostic_label(value):
+    return value.replace("_", " ")
+
+
+def diagnostic_table(headers, rows):
+    return table(headers, ["<tr>" + cells([html(value) for value in row]) + "</tr>" for row in rows])
+
+
+def distribution_table(label, data):
+    return diagnostic_table([label, "Count", f"Share of {data['denominator']}"], [
+        (diagnostic_label(str(key)), entry["count"], format_metric("accuracy", entry["fraction"]))
+        for key, entry in data["categories"].items()
+    ])
+
+
+def detail_block(label, content, anchor=None):
+    target = f' id="{html(anchor)}"' if anchor else ""
+    return f"<details{target}><summary>{html(label)}</summary>{content}</details>"
+
+
+def transition_links(rows, page_path=""):
+    return " ".join(f'<a href="{quote(page_path)}#transition-{row["llm_line"]}">'
+                    f'LLM {row["llm_line"]} / GT {row["gt_line"]}</a>' for row in rows)
+
+
+def applicability_table(entries):
+    fields = ("TP", "TN", "FP", "FN", "accuracy", "precision", "recall", "f1",
+              "false_positive_rate", "false_negative_rate")
+    return diagnostic_table(["State-action scope", *[diagnostic_label(field) for field in fields]], [
+        [label, *[format_metric(field, scores[field]) for field in fields]] for label, scores in entries
+    ])
+
+
+def propagation_html(report):
+    if not report:
+        return ""
+    vectors = report["full_vector_coverage"]
+    integrity = report["reward_integrity"]
+    body = (f"<h2>{PROPAGATION_TITLE}</h2><p>Complete criterion vectors: "
+            f"{vectors['available']} of {vectors['total']} matched occurrences. "
+            f"Stored reward differs from the criterion minimum on {integrity['affected_transitions']} "
+            "matched occurrences. Stored rewards define overall outcomes.</p>")
+    integrity_rows = [row for row in report.get("transitions", []) if row["reward_integrity_issues"]]
+    if integrity_rows:
+        body += detail_block("Reward integrity issues", transition_links(integrity_rows))
+    body += distribution_table("Overall and criterion agreement", report["judgment_agreement"])
+    body += diagnostic_table(["Reward agreement with criterion errors", "Count"],
+                             report["overall_agreement_with_errors_outcomes"].items())
+    body += distribution_table("Criterion disagreements per transition", report["disagreement_distribution"])
+    rejections = report["rejection_sets"]
+    body += (f"<h3>Rejection sets among overall true negatives</h3>"
+             f"<p>{rejections['coverage']['available']} of {rejections['coverage']['total']} true negatives "
+             "have complete, reward-consistent vectors. These sets describe reported judgments.</p>")
+    body += distribution_table("LLM rejection set relative to GT", rejections)
+    compensation = report["criterion_compensation"]
+    body += ("<h3>Missed violations and criterion compensation</h3>"
+             "<p>FP and TN refer to the overall reward. Matrix counts overlap across criteria. "
+             "An alternative rejection is classified only when both vectors are complete and reward-consistent.</p>")
+    body += diagnostic_table(["Missed GT criterion", "Compared / matched", "Missed", "Overall FP",
+                              "Overall TN", "Correct only", "Incorrect only", "Both", "Indeterminate"], [
+        (CRITERION_LABELS[field], f"{section['coverage']['available']} / {section['coverage']['total']}",
+         section["missed_count"], section["outcomes"]["FP"], section["outcomes"]["TN"],
+         *[section["rejection_categories"]["categories"][category]["count"]
+           for category in ("correct_only", "incorrect_only", "both", "indeterminate")])
+        for field, section in compensation.items()
+    ])
+    body += diagnostic_table(["Missed GT criterion", "Other LLM criterion scored zero",
+                              "Correctly detected", "Incorrectly introduced", "Missing GT score"], [
+        (CRITERION_LABELS[missed], CRITERION_LABELS[other], values["correctly_detected"],
+         values["incorrectly_introduced"], values["gt_score_missing"])
+        for missed, section in compensation.items() for other, values in section["compensating_criteria"].items()
+    ])
+    body += "<h3>State consistency error propagation</h3>"
+    state = report["state_consistency"]
+    case_coverage = state["initial_state_applicability_case_coverage"]
+    body += diagnostic_table(["Missed state criterion", "Compared / matched", "Affected",
+                              "Overall FP", "Overall TN", "Multiple reported alternatives"], [
+        (name, f"{entry['coverage']['available']} / {entry['coverage']['total']}", entry["affected"],
+         entry["outcomes"]["FP"], entry["outcomes"]["TN"], entry["multiple_alternatives"])
+        for name, entry in state["groups"].items()
+    ])
+    body += detail_block("State consistency rejection alternatives and examples",
+        diagnostic_table(["Missed state criterion", "Alternative", "Reported", "Genuine", "Incorrect", "Missing GT"], [
+            (name, diagnostic_label(criterion), counts["count"], counts["correctly_detected"],
+             counts["incorrectly_introduced"], counts["gt_score_missing"])
+            for name, entry in state["groups"].items() for criterion, counts in entry["rejection_alternatives"].items()
+        ]) + f"<p>Paired applicability scores for {case_coverage['available']} of "
+        f"{case_coverage['total']} true negatives with missed initial inconsistency.</p>"
+        + diagnostic_table(["Initial consistency and applicability", "Sole", "Multiple", "Unknown"], [
+            (diagnostic_label(name), *[case["counts"][key] for key in ("sole", "multiple", "unknown")])
+            for name, case in state["initial_state_applicability_cases"].items()
+        ]) + "".join(f"<p>{html(diagnostic_label(name))} · {html(kind)} · {transition_links(rows)}</p>"
+                     for name, case in state["initial_state_applicability_cases"].items()
+                     for kind, rows in case.get("transitions", {}).items()))
+    applicability = report["state_action_applicability"]
+    scope = ("Matched candidate subset" if applicability["candidate_scope"] == "matched_subset"
+             else "All matched inputs")
+    body += (f"<h3>State-action applicability</h3><p>{scope}. "
+             "These outcomes use maximum stored reward per pair at the evaluation threshold.</p>")
+    body += applicability_table([("Overall", applicability["overall"]), *applicability["by_mdp"].items()])
+    body += detail_block("Applicability by action", applicability_table(applicability["by_action"].items()))
+    body += diagnostic_table(["Applicability preserved", "Groups with transition or criterion errors"],
+                             [(diagnostic_label(key), count) for key, count in applicability["nonpropagating_groups"].items()])
+    group_details = []
+    for group in applicability.get("groups", []):
+        witnesses = group.get("witnesses") or group["nonpropagating_errors"]
+        if witnesses:
+            label = f"{group['outcome']} · {group['action']} · pair {group['group']}"
+            group_details.append(detail_block(label, f"<pre>{pretty(group['state'])}</pre>"
+                                             + transition_links(witnesses)))
+    if group_details:
+        body += detail_block("Inspect applicability witnesses", "".join(group_details))
+
+    inconsistent = report["initially_inconsistent_state_actions"]
+    pair_coverage = inconsistent["coverage"]
+    body += ("<h3>GT-inconsistent initial states by original state-action pair</h3>"
+             f"<p>GT initial-state scores available for {pair_coverage['available']} of "
+             f"{pair_coverage['total']} original pairs. Transition counts retain repeated judgments.</p>")
+    body += diagnostic_table(["Scope", "Inconsistent pairs", "Pairs with LLM initial score",
+                              "Pairs with a missed violation", "TN pairs",
+                              "FP pairs", "Contradictory pairs", "Affected transitions",
+                              "Rejected with paired applicability scores",
+                              "Rejected with genuine applicability violation",
+                              "Rejected with incorrect applicability violation"], [
+        (label, entry["inconsistent_pairs"], entry["initial_score_coverage"]["available"],
+         entry["pairs_with_initial_acceptance_error"],
+         entry["outcomes"]["TN"], entry["outcomes"]["FP"], entry["contradictory_pairs"],
+         entry["affected_transitions"], entry["rejected_with_paired_applicability_scores"],
+         entry["rejected_with_genuine_applicability_violation"],
+         entry["rejected_with_incorrect_applicability_violation"])
+        for label, entry in [("Overall", inconsistent["overall"]), *inconsistent["by_action"].items()]
+    ])
+    if inconsistent.get("groups"):
+        body += detail_block("Inspect inconsistent initial state-action pairs", "".join(
+            detail_block(group["action"], f"<pre>{pretty(group['state'])}\n{pretty(group['observed_scores'])}</pre>"
+                         + transition_links(group["transitions"])) for group in inconsistent["groups"]
+        ))
+    rules = report.get("rule_witnesses")
+    if rules is not None:
+        body += "<h3>Precondition and causal precedence witnesses</h3>"
+        body += diagnostic_table(["Rule diagnostic", "Count"], [
+            (diagnostic_label(key), count) for key, count in rules["overall"].items()
+        ])
+        body += (f"<p>Paired rule extraction was available for {rules['coverage']['available']} of "
+                 f"{rules['coverage']['total']} MDPs. Open each MDP?s rule reports for witnesses.</p>")
+    return body
+
+
+def rule_propagation_html(report, witness_page):
+    propagation = report.get("criterion_error_propagation")
+    if propagation is None:
+        return ""
+    content = f"<h2>{PROPAGATION_TITLE}</h2>"
+    if "applicability" in report:
+        content += "<h3>Precondition discrepancy witnesses</h3>"
+        for item in propagation:
+            label = f"{item['action']} · {item['variable']} = {item['value']}"
+            directions = []
+            for direction in item["directions"]:
+                direction_label = f"{direction['rule_source'].upper()} {direction['classification']}"
+                if not direction["witnesses"]:
+                    directions.append(f"<p>{html(direction_label)} · No direct applicability witness.</p>")
+                    continue
+                directions.append(f"<h4>{html(direction_label)} · {html(diagnostic_label(direction['witness_type']))}</h4>")
+                for witness in direction["witnesses"]:
+                    directions.append(f"<pre>{pretty(witness['state'])}</pre>"
+                                      f"<p>Pair {witness['group']} · GT applicable {witness['gt_applicable']} · "
+                                      f"LLM applicable {witness['llm_applicable']}<br>"
+                                      + transition_links(witness["accepted_successors"], witness_page) + "</p>")
+            content += detail_block(label, f"<p>GT {html(item['gt_classifications'])} · LLM "
+                                    f"{html(item['llm_classifications'])}</p>" + "".join(directions), item["id"])
+    else:
+        content += "<h3>Causal supporting records and directed edges</h3>"
+        for record in propagation["supporting_records"]:
+            references = [*record["precondition_discrepancies"], *record["related_forbidden_discrepancies"]]
+            links = " ".join(f'<a href="preconditions_diff.html#{html(ref)}">{html(ref)}</a>' for ref in references)
+            content += detail_block(f"{record['id']} · {record['presence']}",
+                                    f"<pre>{pretty(record)}</pre><p>{links or 'No linked precondition discrepancy.'}</p>",
+                                    record["id"])
+        for edge in propagation["directed_edges"]:
+            refs = " ".join(f'<a href="#{html(ref)}">{html(ref)}</a>' for ref in edge["discrepant_supporting_records"])
+            content += detail_block(f"Directed edge · {edge['presence']} · GT {edge['gt_supporting_records']} / "
+                                    f"LLM {edge['llm_supporting_records']} supporting records",
+                                    f"<pre>{pretty(edge)}</pre><p>{refs}</p>")
+    return content
+
+
 def judgment_html(stem, report):
     rows = report["transitions"]
     kinds = [("disagreement", "Disagreements"), ("agreement", "Agreements"),
@@ -272,14 +476,21 @@ def judgment_html(stem, report):
                                [("no_op", "No-op"), ("state_changing", "State-changing")]),
                         select("outcome", "Overall outcome", [(val, val) for val in ("TP", "TN", "FP", "FN")]),
                         select("criterion", "Criterion with scores on both sides", CRITERION_LABELS.items()),
+                        select("compensation", "Compensation", [(key, diagnostic_label(key)) for key in
+                               ("correct_only", "incorrect_only", "both", "indeterminate")]),
                         select("component", "Component comparison",
                                [("agreement", "Agreement"), ("disagreement", "Disagreement")])])
 
     def label(value):
         return {0: "0 — Invalid", 1: "1 — Valid", None: "—"}[value]
 
+    propagation = report.get("criterion_error_propagation")
+    propagation_rows = {row["llm_line"]: row for row in (propagation or {}).get("transitions", [])}
     rendered = []
     for row in rows:
+        details = propagation_rows.get(row["llm_line"], {})
+        compensation = details.get("compensation_category") or ""
+        anchor = f' id="transition-{row["llm_line"]}"' if row["llm_line"] is not None else ""
         kind = "agreement" if row["agreement"] else row["classification"] or row["match_status"]
         outcome = ("Agreement" if row["agreement"] else "Disagreement") if row["classification"] else kind
         if row["classification"]:
@@ -296,14 +507,18 @@ def judgment_html(stem, report):
             classification = row["component_classifications"][field]
             style = " component-disagreement" if classification in ("FP", "FN") else ""
             components.append(f'<span class="component{style}">{criterion_label} '
-                              f'? GT {html(gt)} / LLM {html(llm)}</span>')
+                              f'· GT {html(gt)} / LLM {html(llm)}</span>')
         values = [lines, html(row["action"]), state_html(row["state"]),
                   state_html(row["next_state"], row["state"]),
-                  label(row["reward"]), label(row["ground_truth"]), html(outcome),
+                  label(row["reward"]), label(row["ground_truth"]),
+                  html(outcome) + (f"<br>{html(diagnostic_label(compensation))}" if compensation else "")
+                  + ("<br>Reward integrity issue" if details.get("reward_integrity_issues") else "")
+                  + (f"<br>{details['observed_disagreements']} disagreements among "
+                     f"{details['paired_criterion_count']} paired scores" if details else ""),
                   "No-op" if row["is_noop"] else "State-changing", "".join(components),
                   html(row["reason"] or "") + f"<br><small>{html(row['error_type'] or '')}</small>",
                   reason]
-        rendered.append(f'<tr data-k="{html(kind)}" data-action="{html(action_name(row))}" '
+        rendered.append(f'<tr{anchor} data-compensation="{html(compensation)}" data-k="{html(kind)}" data-action="{html(action_name(row))}" '
                         f'data-error="{html(row["error_type"] or "")}" '
                         f'data-transition="{row["transition_type"]}" '
                         f'data-outcome="{row["classification"] or ""}" '
@@ -320,6 +535,7 @@ def judgment_html(stem, report):
                                    "LLM judgment", "GT judgment", "Comparison", "Transition type",
                                    "Component scores", "GT reason / error type",
                                    "LLM explanation / reason code"], rendered)
+                + propagation_html(propagation)
                 + diagnostics_html(report.get("diagnostics"))
                 + f"<script>{FILTER}</script>")
 
@@ -384,7 +600,7 @@ RULE_STATUS = {"common": "Common", "llm_only": "LLM only", "gt_only": "GT only",
                "changed": "Common, changed"}
 
 
-def rules_html(title, report):
+def rules_html(title, report, witness_page=""):
     if "applicability" in report:
         heading, section = "Preconditions", "preconditions"
     else:
@@ -397,7 +613,8 @@ def rules_html(title, report):
                                for key, label in RULE_STATUS.items())
     content = f"<h2>{heading}</h2>{rule_table(section, report['rows'])}"
     return page(title, f"<p>{counts}</p><p>A dash indicates no emitted record.</p>"
-                + filters + content + f"<script>{FILTER}</script>")
+                + filters + content + rule_propagation_html(report, witness_page)
+                + f"<script>{FILTER}</script>")
 
 
 def metric_breakdown(metrics):
@@ -463,6 +680,7 @@ def summary_html(summary):
                 + table(["MDP", "Extraction status", "Reports", "LLM", "GT", "Matched",
                          "Unmatched LLM", "Unmatched GT", "Agreements", "Disagreements",
                          "Accuracy", "Precision", "Recall", "F1"], rows)
+                + propagation_html(summary.get("criterion_error_propagation"))
                 + diagnostics_html(summary.get("diagnostics"), dataset_entries)
                 + f"<h2>Rule comparison totals</h2>{rule_counts}")
 

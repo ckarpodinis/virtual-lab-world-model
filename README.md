@@ -380,6 +380,65 @@ The independent failure counts include every criterion scored zero, so a
 transition can contribute to multiple categories of failure and the shares
 can exceed 100% in total.
 
+### Criterion Error Propagation and Compensation
+
+The standalone evaluator and `run_pipeline.py --evaluate-ground-truth` include
+this section in the summary, judgment comparison, precondition comparison,
+and causal-rule comparison reports. They use saved judgments and the artifacts
+from the paired extraction. Historical binary-only files still support the
+reward, applicability, and rule diagnostics.
+
+- **Criterion versus transition.** A criterion FP is a missed GT violation.
+  A criterion FN is a rejection of a criterion that GT accepts. The overall
+  FP and FN labels compare the stored transition rewards. The disagreement
+  distribution and four judgment categories use matched occurrences with all
+  five scores on both sides. A separate integrity check flags a stored reward
+  that differs from its own criterion minimum. The stored reward drives every
+  reward comparison.
+- **Rejection sets and compensation.** For overall TNs with complete,
+  reward-consistent scores, compare the LLM rejection set with the GT
+  rejection set. Identical sets, proper subsets, proper supersets, partial
+  overlaps, and disjoint sets are exclusive. When a criterion violation is
+  missed, another reported zero can mask the error through a genuine GT
+  violation, an incorrectly introduced violation, or both. These categories
+  describe reported scores. Compensation matrix counts overlap across missed
+  and compensating criteria, so add them only to count criterion pairs.
+  The state-consistency tables include genuine and incorrect applicability
+  rejections and indicate whether applicability was the sole reported zero.
+- **State-action applicability.** Each exact action with its parameters is
+  grouped by MDP and initial state after applying `--ignore-features`.
+  Each side takes its maximum stored reward and applies the same threshold
+  as the world-model builder. This differs from the individual
+  `action_applicability` criterion. Applicability FP and FN groups link to
+  the accepted or rejected successor witnesses with their original states,
+  scores, and source lines. Separate counts describe transitions whose
+  errors coexist with a shared accepted successor or universal rejection.
+  The inconsistent-initial-state analysis counts original, unfiltered pairs
+  and their transition occurrences separately. Contradictory repeated
+  observations retain all their observed scores.
+- **Rules.** Open a precondition discrepancy to see the LLM-applicable
+  states that contradict a GT-derived necessary or forbidden condition,
+  or the GT-applicable counterexamples lost on the LLM side. Follow the
+  successor links to inspect criterion disagreements. A discrepancy with
+  no direct applicability witness is marked explicitly. Coverage and direct
+  or coupled contrast requirements can affect the extracted rules. Causal
+  supporting records link to precondition discrepancies for their canonical
+  consumer. A directed edge can persist after losing an individual supporting
+  record. These comparisons use GT-derived rules from paired transition
+  annotations. The independent precedence benchmark lives in
+  `ground_truths/ground_truth_virtual_lab.json`.
+- **Coverage.** A missing score is distinct from zero. The reports show
+  observed criterion disagreements and coverage, and reserve full-vector
+  and rejection-set statistics for eligible rows. With incomplete scores,
+  compensation categories can be indeterminate even when a compensating
+  zero is observed. Each matched occurrence contributes separately.
+  Unmatched and conflicting identities are excluded. Partial-mode
+  applicability and rule witnesses describe the matched successor subset.
+  The reported links trace observable associations between judgments,
+  applicability, and extracted rules.
+
+### Repeated judgments
+
 Repeated-judgment diagnostics group exact states within an MDP across both
 transition positions, and group exact initial-state/action pairs within an
 MDP across successors. The group-size histogram counts scored LLM

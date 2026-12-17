@@ -12,9 +12,14 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from action_identity import Canonicalizer
 from ground_truth_comparison import (
     COUNT_KEYS, FIELDS, compare_causal_rules, compare_preconditions, component_scores,
     grouped_metrics, judgment_diagnostics, match_transitions, metrics, read_jsonl, summarize,
+)
+from ground_truth_propagation import (
+    applicability_groups, causal_witnesses, coverage as diagnostic_coverage, precondition_witnesses,
+    propagation_diagnostics, rule_witness_summary,
 )
 from ground_truth_reports import judgment_html, rules_html, summary_html
 from run_pipeline import DEFAULT_THRESHOLD
@@ -210,6 +215,7 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
         "implementation": [fingerprint(ROOT / name) for name in (
             *EXTRACTORS, "action_identity.py", "evaluate_ground_truth.py",
             "ground_truth_comparison.py", "ground_truth_reports.py", "ground_truth_oracles.py",
+            "ground_truth_propagation.py",
         )],
         "judgment_sources": {
             "llm": "original reward",
@@ -223,6 +229,7 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
     rule_totals = {name: Counter() for name in ("preconditions", "applicability",
                                                    "causal_rules", "directed_edges")}
     all_rows = []
+    canonicalizer = None
     for stem, gt_path in gt_paths.items():
         llm_path = llm_dir / f"{stem}_mdps.jsonl"
         has_llm = llm_path.is_file()
@@ -252,7 +259,9 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
                         "matched_subset" if pairs else "none")
             diagnostics = judgment_diagnostics(rows)
             item['criteria'] = diagnostics['criteria']
+            propagation = propagation_diagnostics(rows, threshold, ignore_features, detailed=True)
             report = dict(metrics=counts, transitions=rows, duplicates=duplicates, diagnostics=diagnostics,
+                          criterion_error_propagation=propagation,
                           by_action=grouped_metrics(rows, "action"),
                           by_error_type=grouped_metrics(rows, "error_type"))
             write_json(directory / "judgment_comparison.json", report)
@@ -274,6 +283,16 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
                 raise ValueError(". ".join(problems))
             comparisons = extract_pair(out_dir, directory, stem, pairs, templates[stem],
                                        list(templates.values()), threshold, ignore_features)
+            if canonicalizer is None:
+                canonicalizer = Canonicalizer([read_json(path) for path in templates.values()])
+            worlds = {side: read_json(directory / f"{side}_world_model.json") for side in ("gt", "llm")}
+            groups = applicability_groups(propagation["transitions"], threshold, ignore_features)
+            preconditions = precondition_witnesses(comparisons["preconditions"], groups, worlds)
+            causal = causal_witnesses(comparisons["causal_rules"], preconditions, canonicalizer,
+                                      read_json(templates[stem])["object"])
+            comparisons["preconditions"]["criterion_error_propagation"] = preconditions
+            comparisons["causal_rules"]["criterion_error_propagation"] = causal
+            item["rule_witnesses"] = rule_witness_summary(preconditions, causal)
             item["rule_counts"] = {}
             coverage = "partial" if unmatched else "full"
             for name, comparison in comparisons.items():
@@ -281,7 +300,8 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
                 comparison["coverage"] = coverage
                 write_json(directory / f"{name}_comparison.json", comparison)
                 (directory / filename).write_text(
-                    rules_html(f"{stem} — {name.replace('_', ' ')} ({coverage} coverage)", comparison),
+                    rules_html(f"{stem} — {name.replace('_', ' ')} ({coverage} coverage)", comparison,
+                               witness_page=html_file),
                     encoding="utf-8",
                 )
                 item["reports"][name.replace("_", " ").capitalize()] = filename
@@ -299,6 +319,17 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
 
     summary["overall"] = metrics({key: sum(item["metrics"][key] for item in summary["datasets"].values())
                                   for key in COUNT_KEYS})
+    propagation = propagation_diagnostics(all_rows, threshold, ignore_features)
+    witness_counts = {stem: item["rule_witnesses"] for stem, item in summary["datasets"].items()
+                      if "rule_witnesses" in item}
+    total = Counter()
+    for counts in witness_counts.values():
+        total.update(counts)
+    propagation["rule_witnesses"] = {
+        "coverage": diagnostic_coverage(len(witness_counts), len(gt_paths)),
+        "overall": dict(total), "by_mdp": witness_counts,
+    }
+    summary["criterion_error_propagation"] = propagation
     summary["diagnostics"] = judgment_diagnostics(all_rows)
     summary["by_action"] = grouped_metrics(all_rows, "action")
     summary["by_error_type"] = grouped_metrics(all_rows, "error_type")
