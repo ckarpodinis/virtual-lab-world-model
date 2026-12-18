@@ -380,6 +380,61 @@ The independent failure counts include every criterion scored zero, so a
 transition can contribute to multiple categories of failure and the shares
 can exceed 100% in total.
 
+### Epistemic Uncertainty and Information Sufficiency
+
+Add `--epistemic-diagnostics` to a programmatic run to request an optional
+information-adequacy audit alongside the output37 five-criterion judge.
+Structured and verbalized judgments use the same schema. The binary scores
+still determine the reward, and audit metadata is ignored by extraction.
+
+```powershell
+python run_pipeline.py --generation-mode programmatic --provider openai --model gpt-5.6-terra --judge-batch-size 50 --judge-representation structured --epistemic-diagnostics --templates-dir output37_programmatic_gtp5 --out-dir output38_epistemic_structured/results --evaluate-ground-truth
+python run_pipeline.py --generation-mode programmatic --provider openai --model gpt-5.6-terra --judge-batch-size 50 --judge-representation verbalized --epistemic-diagnostics --templates-dir output37_programmatic_gtp5_verbalized --out-dir output38_epistemic_verbalized/results --evaluate-ground-truth
+```
+
+These commands request fresh judgments. Use `--skip-generate` with an
+existing results directory to regenerate the evaluation offline. Historical
+judgments without audit metadata show diagnostic coverage as unavailable.
+
+Each judged JSONL record retains its five binary scores. With the audit
+enabled, its `epistemic_diagnostics` object has one entry for each existing
+criterion. A single entry has this shape.
+
+```json
+{
+  "basis": "The supplied values support the required effect.",
+  "assumptions": [],
+  "missing_information": [],
+  "sufficiency": 2
+}
+```
+
+The basis is a short statement of the decisive evidence. Lists capture material
+unstated assumptions and missing information in the model's original wording.
+Sufficiency 2 means the judgment is adequately supported, 1 means it depends on an
+unstated assumption, and 0 means missing information or ambiguity could change
+the verdict. Treat these values as self-reported information adequacy. Error
+rates by level use criterion judgments paired with GT. Statement counts preserve
+exact wording and may include multiple statements from the same judgment.
+
+The report breaks down coverage and sufficiency by criterion, MDP, action, and
+overall transition outcome. It shows criterion TP/TN/FP/FN by level, highlights
+errors with sufficiency 2 and correct judgments with sufficiency 0, and links
+reported assumptions and missing information to their transition and rule
+witnesses. The statements table supports filters for MDP, action, criterion,
+sufficiency, and outcome. Compensation analyses show the sufficiency of missed
+criteria by rejection category. These diagnostics describe associations within
+the judged sample.
+
+Audit-enabled judging writes a `*_mdps.judgment_config.json` sidecar with the
+model, reasoning configuration, prompt SHA-256 fingerprints, batch size,
+validation failures, and provider token usage and timing when available.
+The evaluator verifies the sidecar against the judged JSONL and includes its
+metadata in `evaluation_config.json`. Audit requests use a larger output budget
+with provider limits for the default models and GPT-5.6. If responses hit their
+output limit, reduce `--judge-batch-size`. The usual judge budget applies when
+the flag is omitted.
+
 ### Criterion Error Propagation and Compensation
 
 The standalone evaluator and `run_pipeline.py --evaluate-ground-truth` include

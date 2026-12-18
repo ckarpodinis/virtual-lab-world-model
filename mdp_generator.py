@@ -13,8 +13,12 @@ def make_client(provider: str):
         return OpenAI()
 
 
+def api_reasoning_effort(provider, model):
+    return "medium" if provider == "openai" and model.startswith("gpt-5.6") else None
+
+
 def call_api(client, provider: str, model: str, system: str, user: str,
-             max_tokens: int = 16000, temperature: float = 0.7) -> str:
+             max_tokens: int = 16000, temperature: float = 0.7, *, telemetry=None) -> str:
     """Call the appropriate API and return the raw response text."""
     if provider == "anthropic":
         response = client.messages.create(
@@ -31,6 +35,13 @@ def call_api(client, provider: str, model: str, system: str, user: str,
                  }
             ]
         )
+        if telemetry is not None:
+            usage = getattr(response, "usage", None)
+            telemetry.update(finish_reason=getattr(response, "stop_reason", None),
+                             input_tokens=getattr(usage, "input_tokens", None),
+                             output_tokens=getattr(usage, "output_tokens", None),
+                             cached_input_tokens=getattr(usage, "cache_read_input_tokens", None),
+                             cache_creation_input_tokens=getattr(usage, "cache_creation_input_tokens", None))
         return response.content[0].text
     else:
         kwargs = {
@@ -43,10 +54,11 @@ def call_api(client, provider: str, model: str, system: str, user: str,
             "user": str(uuid.uuid4())
         }
 
-        if model.startswith("gpt-5.6"):
+        reasoning_effort = api_reasoning_effort(provider, model)
+        if reasoning_effort:
             kwargs.update({
                 "max_completion_tokens": max_tokens,
-                "reasoning_effort": "medium"
+                "reasoning_effort": reasoning_effort
             })
         else:
             kwargs.update({
@@ -56,6 +68,15 @@ def call_api(client, provider: str, model: str, system: str, user: str,
 
         response = client.chat.completions.create(**kwargs)
 
+        if telemetry is not None:
+            usage = getattr(response, "usage", None)
+            completion = getattr(usage, "completion_tokens_details", None)
+            prompt = getattr(usage, "prompt_tokens_details", None)
+            telemetry.update(finish_reason=getattr(response.choices[0], "finish_reason", None),
+                             input_tokens=getattr(usage, "prompt_tokens", None),
+                             output_tokens=getattr(usage, "completion_tokens", None),
+                             reasoning_tokens=getattr(completion, "reasoning_tokens", None),
+                             cached_input_tokens=getattr(prompt, "cached_tokens", None))
         return response.choices[0].message.content
 
 def build_valid_actions(template):

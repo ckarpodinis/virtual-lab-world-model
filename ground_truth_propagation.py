@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 
 from build_possibilistic_world_model import _filtered_state
+from epistemic_diagnostics import AUDIT_FIELD, available_audit
 from ground_truth_comparison import CLASSES, CRITERIA, FIELDS, canonical, metrics, ratio
 
 INITIAL, ACTION, EFFECTS, FRAME, SUCCESSOR = CRITERIA
@@ -73,7 +74,10 @@ def transition_detail(row):
                                 else "incorrect_only" if introduced else "none")
             else:
                 compensation = "indeterminate"
+    audit = available_audit(row.get("llm_metadata", {}), CRITERIA)
+    witness_audit = {field: audit[field] for field in (*missed, *introduced) if field in audit}
     return {
+        **({AUDIT_FIELD: witness_audit} if witness_audit else {}),
         "mdp": row["mdp"], "llm_line": row["llm_line"], "gt_line": row["gt_line"],
         **{field: row[field] for field in FIELDS},
         "is_noop": row["is_noop"], "outcome": outcome,
@@ -411,6 +415,7 @@ def causal_witnesses(comparison, preconditions, canonicalizer, subject):
     from extract_causal_rules import normalize_value
 
     by_consumer_variable = defaultdict(list)
+    by_id = {entry["id"]: entry for entry in preconditions}
     for entry in preconditions:
         consumer = canonicalizer.action(entry["action"], subject) or entry["action"]
         by_consumer_variable[canonical([consumer, entry["variable"]])].append(entry)
@@ -429,7 +434,21 @@ def causal_witnesses(comparison, preconditions, canonicalizer, subject):
                 "FORBIDDEN" in precondition[f"{side}_classifications"] for side in ("gt", "llm")
             ):
                 strength_related.append(precondition["id"])
+        audits = {}
+        for reference in (*supporting, *strength_related):
+            for direction in by_id[reference]["directions"]:
+                for witness in direction["witnesses"]:
+                    for candidate in witness["accepted_successors"]:
+                        if candidate.get(AUDIT_FIELD):
+                            key = (candidate["mdp"], candidate["llm_line"])
+                            entry = audits.setdefault(key, {
+                                **line_reference(candidate), "action": candidate["action"],
+                                AUDIT_FIELD: candidate[AUDIT_FIELD], "precondition_discrepancies": [],
+                            })
+                            if reference not in entry["precondition_discrepancies"]:
+                                entry["precondition_discrepancies"].append(reference)
         records.append({
+            **({"epistemic_witnesses": list(audits.values())} if audits else {}),
             "id": f"causal-record-{len(records) + 1}",
             "producer": producer, "consumer": consumer, "precondition": condition,
             "presence": row["presence"], "changed": row["changed"],

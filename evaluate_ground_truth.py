@@ -13,6 +13,8 @@ from collections import Counter
 from pathlib import Path
 
 from action_identity import Canonicalizer
+from epistemic_diagnostics import config_path
+from ground_truth_epistemic import epistemic_report
 from ground_truth_comparison import (
     COUNT_KEYS, FIELDS, compare_causal_rules, compare_preconditions, component_scores,
     grouped_metrics, judgment_diagnostics, match_transitions, metrics, read_jsonl, summarize,
@@ -204,6 +206,20 @@ def evaluate(gt_dir, llm_dir, templates_dir, out_dir, *, threshold=DEFAULT_THRES
     return summary
 
 
+def judgment_experiment(llm_path, llm_fingerprint):
+    path = config_path(llm_path)
+    if not path.is_file():
+        return {"configuration_status": "unavailable"}
+    try:
+        config = read_json(path)
+        if (not isinstance(config, dict) or config.get("status") != "completed" or
+                config.get("judged_sha256") != llm_fingerprint["sha256"]):
+            return {"configuration_status": "unverified", "path": str(path.resolve())}
+        return {"configuration_status": "verified", "file": fingerprint(path), "details": config}
+    except (OSError, ValueError):
+        return {"configuration_status": "unreadable", "path": str(path.resolve())}
+
+
 def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_features,
                       allow_partial):
     config = {
@@ -215,7 +231,7 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
         "implementation": [fingerprint(ROOT / name) for name in (
             *EXTRACTORS, "action_identity.py", "evaluate_ground_truth.py",
             "ground_truth_comparison.py", "ground_truth_reports.py", "ground_truth_oracles.py",
-            "ground_truth_propagation.py",
+            "ground_truth_propagation.py", "ground_truth_epistemic.py", "epistemic_diagnostics.py",
         )],
         "judgment_sources": {
             "llm": "original reward",
@@ -223,7 +239,7 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
         },
         "llm_extraction": "recomputed",
     }
-    write_json(out_dir / "evaluation_config.json", config)
+    config["judgment_experiments"] = {}
     summary = {"datasets": {}, "templates_without_gt": sorted(templates.keys() - gt_paths.keys()),
                "overall": {}, "rules": {}, "failed": False}
     rule_totals = {name: Counter() for name in ("preconditions", "applicability",
@@ -243,6 +259,8 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
             "reports": {}, "metrics": metrics({}), "status": "blocked",
         }
         summary["datasets"][stem] = item
+        if has_llm:
+            config["judgment_experiments"][stem] = judgment_experiment(llm_path, item["llm_input"])
         try:
             gt = read_jsonl(gt_path, "ground_truth")
             llm = read_jsonl(llm_path, "reward") if has_llm else []
@@ -260,7 +278,16 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
             diagnostics = judgment_diagnostics(rows)
             item['criteria'] = diagnostics['criteria']
             propagation = propagation_diagnostics(rows, threshold, ignore_features, detailed=True)
+            epistemic = epistemic_report(rows, detailed=True)
+            experiment = config["judgment_experiments"].get(stem)
+            if experiment is not None:
+                experiment["observed_diagnostic_coverage"] = epistemic["coverage"]
+                experiment["epistemic_diagnostics_enabled"] = (
+                    True if epistemic["coverage"]["available"] else
+                    experiment.get("details", {}).get("epistemic_diagnostics_enabled")
+                )
             report = dict(metrics=counts, transitions=rows, duplicates=duplicates, diagnostics=diagnostics,
+                          epistemic_uncertainty=epistemic,
                           criterion_error_propagation=propagation,
                           by_action=grouped_metrics(rows, "action"),
                           by_error_type=grouped_metrics(rows, "error_type"))
@@ -331,11 +358,13 @@ def evaluate_datasets(gt_paths, llm_dir, templates, out_dir, threshold, ignore_f
     }
     summary["criterion_error_propagation"] = propagation
     summary["diagnostics"] = judgment_diagnostics(all_rows)
+    summary["epistemic_uncertainty"] = epistemic_report(all_rows, detailed=True)
     summary["by_action"] = grouped_metrics(all_rows, "action")
     summary["by_error_type"] = grouped_metrics(all_rows, "error_type")
     summary["rules"] = {name: dict(counts) for name, counts in rule_totals.items()}
     for stem in summary["templates_without_gt"]:
         print(f"{stem}: no ground-truth annotations")
+    write_json(out_dir / "evaluation_config.json", config)
     write_json(out_dir / "summary.json", summary)
     (out_dir / "summary.html").write_text(summary_html(summary), encoding="utf-8")
     return summary

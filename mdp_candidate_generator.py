@@ -1,13 +1,20 @@
 """Exhaustively generate structurally valid MDP candidates, then judge them."""
 
 import argparse
+import hashlib
 import json
 import random
 import re
+from pathlib import Path
+from time import perf_counter
 from collections import Counter, defaultdict, deque
 from itertools import product
 
-from mdp_generator import DEFAULT_MODELS, call_api, make_client
+from epistemic_diagnostics import (
+    AUDIT_FIELD, AUDIT_PROMPT, EpistemicValidationError, audit_output_prompt, audit_token_budget,
+    config_path, prompt_hash, unique_response_fields, validate_audit,
+)
+from mdp_generator import DEFAULT_MODELS, api_reasoning_effort, call_api, make_client
 
 
 # Shared criteria ensure that representation is the only prompt-level difference
@@ -935,8 +942,9 @@ def derive_reason_code(scores, is_noop):
     return "UNRELATED_CHANGE"
 
 
-def parse_judgments(raw, expected_ids, is_noop_by_id):
-    parsed = json.loads(raw)
+def parse_judgments(raw, expected_ids, is_noop_by_id, *, epistemic_diagnostics=False):
+    parsed = (json.loads(raw or "", object_pairs_hook=unique_response_fields)
+              if epistemic_diagnostics else json.loads(raw))
     if not isinstance(parsed, dict) or set(parsed) != {"judgments"}:
         raise ValueError("expected a JSON object with judgments only")
     judgments = parsed["judgments"]
@@ -945,8 +953,10 @@ def parse_judgments(raw, expected_ids, is_noop_by_id):
     result = {}
     fields = {"id", *JUDGE_DIMENSIONS}
     for judgment in judgments:
-        if not isinstance(judgment, dict) or set(judgment) != fields:
-            raise ValueError("each judgment must contain id and all five scores only")
+        allowed_metadata = {AUDIT_FIELD} if epistemic_diagnostics else set()
+        if not isinstance(judgment, dict) or set(judgment) - allowed_metadata != fields:
+            raise ValueError("each judgment must contain id and all five scores" +
+                             (" plus epistemic_diagnostics" if epistemic_diagnostics else " only"))
         candidate_id = judgment["id"]
         if type(candidate_id) is not int or candidate_id not in expected_ids:
             raise ValueError("unexpected judgment ID")
@@ -963,6 +973,13 @@ def parse_judgments(raw, expected_ids, is_noop_by_id):
             raise ValueError(f"no-op requires frame_conditions=1 and equal state consistency scores for ID: {candidate_id}")
         reason_code = derive_reason_code(scores, noop)
         result[candidate_id] = {**scores, "reward": reward, "reason_code": reason_code}
+        if epistemic_diagnostics:
+            audit = judgment.get(AUDIT_FIELD)
+            try:
+                validate_audit(audit, JUDGE_DIMENSIONS)
+            except EpistemicValidationError as error:
+                raise EpistemicValidationError(f"ID {candidate_id}: {error}") from error
+            result[candidate_id][AUDIT_FIELD] = audit
     missing = expected_ids - set(result)
     if missing:
         raise ValueError(f"missing judgments for IDs: {sorted(missing)}")
@@ -971,7 +988,8 @@ def parse_judgments(raw, expected_ids, is_noop_by_id):
 
 def judge_candidates(template, candidates, provider, model, batch_size=50,
                      judge_representation="structured",
-                     semantics_action_templates=None, semantics_state_templates=None):
+                     semantics_action_templates=None, semantics_state_templates=None,
+                     *, epistemic_diagnostics=False, experiment=None):
     if judge_representation not in {"structured", "verbalized"}:
         raise ValueError(f"Unknown judge representation: {judge_representation}")
     if judge_representation == "verbalized":
@@ -983,6 +1001,18 @@ def judge_candidates(template, candidates, provider, model, batch_size=50,
                      else VERBALIZED_JUDGE_SYSTEM_PROMPT)
     user_prompt = (JUDGE_USER_PROMPT if judge_representation == "structured"
                    else VERBALIZED_JUDGE_USER_PROMPT)
+    if epistemic_diagnostics:
+        system_prompt = system_prompt.replace("\nReturn all five scores", AUDIT_PROMPT + "\nReturn all five scores", 1)
+        user_prompt = user_prompt.removesuffix(DECOMPOSED_JUDGE_OUTPUT) + audit_output_prompt(JUDGE_DIMENSIONS)
+        if experiment is None:
+            experiment = {}
+        experiment.update(
+            epistemic_diagnostics_enabled=True, provider=provider, model=model,
+            reasoning_effort=api_reasoning_effort(provider, model), representation=judge_representation,
+            batch_size=batch_size, system_prompt_sha256=prompt_hash(system_prompt),
+            user_prompt_template_sha256=prompt_hash(user_prompt), candidates=len(candidates),
+            judged_candidates=0, requests=[],
+        )
     print(f"Judge representation: {judge_representation}")
     client = make_client(provider)
     judged = []
@@ -1007,17 +1037,32 @@ def judge_candidates(template, candidates, provider, model, batch_size=50,
         last_error = None
         retry_prompt = prompt
         for attempt in range(3):
+            # Leave the baseline budget intact. The optional schema adds five objects per candidate.
+            max_tokens = audit_token_budget(provider, model, len(batch)) if epistemic_diagnostics else 8192
+            request = None
+            if epistemic_diagnostics:
+                request = {"batch_start": start, "candidate_count": len(batch), "attempt": attempt + 1,
+                           "user_prompt_sha256": prompt_hash(retry_prompt), "max_output_tokens": max_tokens}
+                experiment["requests"].append(request)
+            started = perf_counter()
             try:
                 raw = call_api(
                     client, provider, model, system_prompt, retry_prompt,
-                    max_tokens=8192, temperature=0,
+                    max_tokens=max_tokens, temperature=0,
+                    **({"telemetry": request} if request is not None else {}),
                 )
                 judgments = parse_judgments(
-                    raw, expected_ids, is_noop_by_id,
+                    raw, expected_ids, is_noop_by_id, epistemic_diagnostics=epistemic_diagnostics,
                 )
+                if request is not None:
+                    request["status"] = "validated"
                 break
             except (json.JSONDecodeError, ValueError) as error:
                 last_error = error
+                diagnostic_error = isinstance(error, EpistemicValidationError)
+                if request is not None:
+                    request.update(status="validation_failed", validation_error=str(error),
+                                   validation_type="epistemic_diagnostics" if diagnostic_error else "response")
                 retry_prompt = (
                     prompt
                     + "\n\nYour previous response failed validation:\n"
@@ -1027,7 +1072,14 @@ def judge_candidates(template, candidates, provider, model, batch_size=50,
                     + "\nRe-evaluate the supplied candidates and return the complete corrected "
                     "judgments JSON for every ID. Follow all five score constraints. Do not return reward or reason_code."
                 )
-                print(f"  Invalid judgment response (attempt {attempt + 1}/3): {error}")
+                if epistemic_diagnostics:
+                    retry_prompt += " Include complete epistemic_diagnostics for each criterion."
+                category = "epistemic diagnostics" if diagnostic_error else "judgment response"
+                print(f"  Invalid {category} (attempt {attempt + 1}/3): {error}")
+            finally:
+                if request is not None:
+                    request.setdefault("status", "request_failed")
+                    request["seconds"] = perf_counter() - started
         else:
             raise RuntimeError(f"LLM failed to judge batch starting at {start}: {last_error}")
 
@@ -1036,6 +1088,8 @@ def judge_candidates(template, candidates, provider, model, batch_size=50,
                            **judgments[index]})
             if judge_representation == "verbalized":
                 judged[-1]["verbalized_transition"] = payload[index]["transition"]
+        if epistemic_diagnostics:
+            experiment["judged_candidates"] = len(judged)
         print(f"Judged {len(judged)}/{len(candidates)} candidates")
     return judged
 
@@ -1067,6 +1121,8 @@ def main():
         "--exclude-noops", action="store_true",
         help="Exclude candidates whose next state equals their initial state",
     )
+    parser.add_argument("--epistemic-diagnostics", action="store_true",
+                        help="Request a criterion-level information sufficiency audit.")
     parser.add_argument("--judge-representation", choices=["structured", "verbalized"],
                         default="structured", help="Programmatic judging representation")
     parser.add_argument("--semantics-action-templates", default=None,
@@ -1097,15 +1153,41 @@ def main():
         print(f"Saved {len(candidates)} unjudged candidates to {args.candidates_output}")
 
     model = args.model or DEFAULT_MODELS[args.provider]
-    transitions = judge_candidates(
-        template, candidates, args.provider, model, args.judge_batch_size,
-        judge_representation=args.judge_representation,
-        semantics_action_templates=args.semantics_action_templates,
-        semantics_state_templates=args.semantics_state_templates,
-    )
-    with open(args.output, "w", encoding="utf-8") as f:
-        for transition in transitions:
-            f.write(json.dumps(transition) + "\n")
+    experiment = {"status": "failed"} if args.epistemic_diagnostics else None
+    started = perf_counter()
+    try:
+        transitions = judge_candidates(
+            template, candidates, args.provider, model, args.judge_batch_size,
+            judge_representation=args.judge_representation,
+            semantics_action_templates=args.semantics_action_templates,
+            semantics_state_templates=args.semantics_state_templates,
+            epistemic_diagnostics=args.epistemic_diagnostics, experiment=experiment,
+        )
+        with open(args.output, "w", encoding="utf-8") as f:
+            for transition in transitions:
+                f.write(json.dumps(transition) + "\n")
+        if experiment is not None:
+            experiment.update(status="completed",
+                              judged_sha256=hashlib.sha256(Path(args.output).read_bytes()).hexdigest())
+    finally:
+        if experiment is not None:
+            requests = experiment.get("requests", [])
+            experiment["validation_failures"] = {
+                kind: sum(request.get("validation_type") == kind for request in requests)
+                for kind in ("response", AUDIT_FIELD)
+            }
+            experiment["diagnostic_coverage"] = {
+                "complete_judgments": experiment.get("judged_candidates", 0), "candidates": len(candidates),
+            }
+            experiment["token_usage"] = {}
+            for field in ("input_tokens", "output_tokens", "reasoning_tokens",
+                          "cached_input_tokens", "cache_creation_input_tokens"):
+                counts = [request[field] for request in requests if request.get(field) is not None]
+                experiment["token_usage"][field] = {
+                    "total": sum(counts) if counts else None, "requests_with_usage": len(counts),
+                }
+            experiment["seconds"] = perf_counter() - started
+            config_path(args.output).write_text(json.dumps(experiment, indent=2) + "\n", encoding="utf-8")
     reward_counts = Counter(item["reward"] for item in transitions)
     noop_counts = Counter(
         item["reward"] for item in transitions

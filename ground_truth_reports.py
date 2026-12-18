@@ -1,6 +1,7 @@
 """Standalone HTML reports for ground-truth judgment and rule comparisons."""
 
 import json
+from epistemic_diagnostics import AUDIT_FIELD, STATEMENT_FIELDS, available_audit
 from html import escape
 from urllib.parse import quote
 
@@ -303,6 +304,163 @@ def applicability_table(entries):
     ])
 
 
+EPISTEMIC_TITLE = "Epistemic Uncertainty and Information Sufficiency"
+
+
+def audit_entries(audit):
+    items = []
+    for field, entry in audit.items():
+        name = CRITERION_LABELS[field]
+        if entry is None:
+            items.append(f"<li>{html(name)}: unavailable</li>")
+            continue
+        assumptions = "".join(f"<li>{html(value)}</li>" for value in entry["assumptions"])
+        missing = "".join(f"<li>{html(value)}</li>" for value in entry["missing_information"])
+        items.append(f"<li><strong>{html(name)}</strong> (sufficiency {entry['sufficiency']}) "
+                     f"{html(entry['basis'])}"
+                     + (f"<div>Assumptions<ul>{assumptions}</ul></div>" if assumptions else "")
+                     + (f"<div>Missing information<ul>{missing}</ul></div>" if missing else "") + "</li>")
+    return "<ul>" + "".join(items) + "</ul>" if items else ""
+
+
+def audit_witnesses(rows, witness_page=""):
+    return "".join(detail_block(f"LLM line {row['llm_line']} criterion audit",
+                                transition_links([row], witness_page) + audit_entries(row[AUDIT_FIELD]))
+                   for row in rows if row.get(AUDIT_FIELD))
+
+
+def epistemic_distribution(statistics):
+    return diagnostic_table(
+        ["Criterion", "Audit coverage", "Sufficiency 0", "Sufficiency 1", "Sufficiency 2",
+         "With assumptions", "With missing information"],
+        [[CRITERION_LABELS[field], f"{stats['coverage']['available']} / {stats['coverage']['total']}",
+          *[f"{level['count']} ({format_metric('accuracy', level['fraction'])})"
+            for level in stats["sufficiency"]["categories"].values()],
+          stats["with_assumptions"], stats["with_missing_information"]]
+         for field, stats in statistics.items()],
+    )
+
+
+EPISTEMIC_FILTER = """
+(() => {
+  const panel = document.getElementById('epistemic-statements');
+  if (!panel) return;
+  const form = panel.querySelector('form');
+  const rows = [...panel.querySelectorAll('tr[data-criterion]')];
+  const count = panel.querySelector('output');
+  function filter() {
+    const values = [...new FormData(form)];
+    let visible = 0;
+    for (const row of rows) {
+      row.hidden = values.some(([key, value]) => value && row.dataset[key] !== value);
+      if (!row.hidden) visible++;
+    }
+    count.textContent = visible + ' / ' + rows.length + ' shown';
+  }
+  form.addEventListener('change', filter);
+  form.addEventListener('submit', event => event.preventDefault());
+  filter();
+})();
+"""
+
+
+def epistemic_statement_table(records):
+    if not records:
+        return ""
+    actions = sorted({row["action"] for row in records})
+    mdps = sorted({row["mdp"] for row in records})
+    filters = "".join([
+        select("mdp", "MDP", [(key, key) for key in mdps]),
+        select("action", "Action", [(key, key) for key in actions]),
+        select("criterion", "Criterion", CRITERION_LABELS.items()),
+        select("level", "Sufficiency", [(level, level) for level in range(3)]),
+        select("outcome", "Criterion outcome", [(key, key) for key in ("TP", "TN", "FP", "FN", "unpaired")]),
+        select("transition", "Overall outcome", [(key, key) for key in ("TP", "TN", "FP", "FN", "unpaired")]),
+    ])
+    rendered = []
+    for row in records:
+        attributes = {"mdp": row["mdp"], "action": row["action"], "criterion": row["criterion"],
+                      "level": row["sufficiency"], "outcome": row["criterion_outcome"] or "unpaired",
+                      "transition": row["transition_outcome"] or "unpaired"}
+        attrs = "".join(f' data-{key}="{html(value)}"' for key, value in attributes.items())
+        for field in STATEMENT_FIELDS:
+            for statement in row[field]:
+                values = [diagnostic_label(field), statement, row["mdp"], row["action"],
+                          CRITERION_LABELS[row["criterion"]], row["llm_line"]]
+                rendered.append(f"<tr{attrs}>" + cells([
+                    *map(html, values), f"<pre>{pretty(row['state'])}</pre>", f"<pre>{pretty(row['next_state'])}</pre>",
+                    html(row["gt_score"] if row["gt_score"] is not None else "Unavailable"),
+                    html(row["llm_score"] if row["llm_score"] is not None else "Unavailable"),
+                    html(row["sufficiency"]), html(attributes["outcome"]), html(attributes["transition"]),
+                ]) + "</tr>")
+    return ('<details id="epistemic-statements"><summary>Filter reported assumptions and missing information</summary>'
+            f'<form>{filters}<output aria-live="polite"></output></form>'
+            + table(["Statement type", "Statement", "MDP", "Action", "Criterion", "LLM line", "Initial state",
+                     "Successor", "GT score", "LLM score", "Sufficiency", "Criterion outcome", "Overall outcome"],
+                    rendered)
+            + f"</details><script>{EPISTEMIC_FILTER}</script>")
+
+
+def epistemic_html(report, *, aggregate=False):
+    if report is None:
+        return ""
+    available = report["coverage"]
+    body = (f"<h2>{EPISTEMIC_TITLE}</h2><p>{available['available']} of {available['total']} "
+            "LLM criterion occurrences have a valid diagnostic. Sufficiency measures reported information "
+            "adequacy. Missing audits are unavailable. Accuracy and error rates use paired criterion scores.</p>")
+    if not available["available"]:
+        return body
+    body += epistemic_distribution(report["overall"])
+    classifications = ("TP", "TN", "FP", "FN")
+    body += diagnostic_table(
+        ["Criterion", "Sufficiency", *classifications, "Compared", "Accuracy", "Error rate"],
+        [[CRITERION_LABELS[field], level, *[entry[k] for k in classifications], entry["compared"],
+          format_metric("accuracy", entry["accuracy"]), format_metric("accuracy", entry["error_rate"])]
+         for field, stats in report["overall"].items()
+         for level, entry in stats["criterion_outcomes_by_sufficiency"].items()],
+    )
+    for key in ("by_mdp", "by_action", "by_transition_outcome"):
+        body += detail_block(diagnostic_label(key), "".join(
+            detail_block(group, epistemic_distribution(stats)) for group, stats in report[key].items()
+        ))
+    body += detail_block("Sufficiency of missed criteria by compensation category", diagnostic_table(
+        ["Missed criterion", "Compensation", "Sufficiency 0", "Sufficiency 1", "Sufficiency 2"],
+        [[CRITERION_LABELS[field], diagnostic_label(category),
+          *[part["count"] for part in levels["categories"].values()]]
+         for field, categories in report["compensation_sufficiency"].items()
+         for category, levels in categories.items()],
+    ))
+
+    def witness_page(row):
+        if aggregate:
+            stem = row["mdp"]
+            return f"{stem}/{stem}_judgment_diff.html"
+        return ""
+
+    body += diagnostic_table(["Diagnostic cases", "Criterion occurrences"], [
+        (diagnostic_label(key), count) for key, count in report["case_counts"].items()
+    ])
+    for key, examples in report.get("cases", {}).items():
+        if examples:
+            body += detail_block(diagnostic_label(key), "".join(
+                f"<p>{html(row['mdp'])} / {html(CRITERION_LABELS[row['criterion']])} / "
+                + transition_links([row], witness_page(row)) + "</p>" for row in examples
+            ))
+    body += detail_block("Missed criteria for overall false positives", "".join(
+        detail_block(f"{row['mdp']} / {row['action']} / LLM line {row['llm_line']}",
+                     transition_links([row], witness_page(row)) + (
+                         audit_entries(row["missed_violations"]) or
+                         f"<p>No observed missed violation among {row['comparable_criteria']} paired criteria.</p>"))
+        for row in report.get("overall_false_positives", [])
+    ))
+    body += detail_block("Frequent exact statements", diagnostic_table(
+        ["Type", "Statement", "Count"],
+        [[diagnostic_label(field), entry["statement"], entry["count"]]
+         for field, entries in report["frequent_exact_statements"].items() for entry in entries],
+    ))
+    return body + epistemic_statement_table(report.get("statements", []))
+
+
 def propagation_html(report):
     if not report:
         return ""
@@ -379,7 +537,7 @@ def propagation_html(report):
         if witnesses:
             label = f"{group['outcome']} · {group['action']} · pair {group['group']}"
             group_details.append(detail_block(label, f"<pre>{pretty(group['state'])}</pre>"
-                                             + transition_links(witnesses)))
+                                             + transition_links(witnesses) + audit_witnesses(witnesses)))
     if group_details:
         body += detail_block("Inspect applicability witnesses", "".join(group_details))
 
@@ -438,7 +596,8 @@ def rule_propagation_html(report, witness_page):
                     directions.append(f"<pre>{pretty(witness['state'])}</pre>"
                                       f"<p>Pair {witness['group']} · GT applicable {witness['gt_applicable']} · "
                                       f"LLM applicable {witness['llm_applicable']}<br>"
-                                      + transition_links(witness["accepted_successors"], witness_page) + "</p>")
+                                      + transition_links(witness["accepted_successors"], witness_page) + "</p>"
+                                      + audit_witnesses(witness["accepted_successors"], witness_page))
             content += detail_block(label, f"<p>GT {html(item['gt_classifications'])} · LLM "
                                     f"{html(item['llm_classifications'])}</p>" + "".join(directions), item["id"])
     else:
@@ -447,7 +606,9 @@ def rule_propagation_html(report, witness_page):
             references = [*record["precondition_discrepancies"], *record["related_forbidden_discrepancies"]]
             links = " ".join(f'<a href="preconditions_diff.html#{html(ref)}">{html(ref)}</a>' for ref in references)
             content += detail_block(f"{record['id']} · {record['presence']}",
-                                    f"<pre>{pretty(record)}</pre><p>{links or 'No linked precondition discrepancy.'}</p>",
+                                    f"<pre>{pretty({key: value for key, value in record.items() if key != 'epistemic_witnesses'})}</pre>"
+                                    f"<p>{links or 'No linked precondition discrepancy.'}</p>"
+                                    + audit_witnesses(record.get("epistemic_witnesses", []), witness_page),
                                     record["id"])
         for edge in propagation["directed_edges"]:
             refs = " ".join(f'<a href="#{html(ref)}">{html(ref)}</a>' for ref in edge["discrepant_supporting_records"])
@@ -517,7 +678,8 @@ def judgment_html(stem, report):
                      f"{details['paired_criterion_count']} paired scores" if details else ""),
                   "No-op" if row["is_noop"] else "State-changing", "".join(components),
                   html(row["reason"] or "") + f"<br><small>{html(row['error_type'] or '')}</small>",
-                  reason]
+                  reason + (detail_block("Epistemic diagnostics", audit_entries(
+                      available_audit(metadata, CRITERION_LABELS))) if AUDIT_FIELD in metadata else "")]
         rendered.append(f'<tr{anchor} data-compensation="{html(compensation)}" data-k="{html(kind)}" data-action="{html(action_name(row))}" '
                         f'data-error="{html(row["error_type"] or "")}" '
                         f'data-transition="{row["transition_type"]}" '
@@ -535,6 +697,7 @@ def judgment_html(stem, report):
                                    "LLM judgment", "GT judgment", "Comparison", "Transition type",
                                    "Component scores", "GT reason / error type",
                                    "LLM explanation / reason code"], rendered)
+                + epistemic_html(report.get("epistemic_uncertainty"))
                 + propagation_html(propagation)
                 + diagnostics_html(report.get("diagnostics"))
                 + f"<script>{FILTER}</script>")
@@ -680,6 +843,7 @@ def summary_html(summary):
                 + table(["MDP", "Extraction status", "Reports", "LLM", "GT", "Matched",
                          "Unmatched LLM", "Unmatched GT", "Agreements", "Disagreements",
                          "Accuracy", "Precision", "Recall", "F1"], rows)
+                + epistemic_html(summary.get("epistemic_uncertainty"), aggregate=True)
                 + propagation_html(summary.get("criterion_error_propagation"))
                 + diagnostics_html(summary.get("diagnostics"), dataset_entries)
                 + f"<h2>Rule comparison totals</h2>{rule_counts}")

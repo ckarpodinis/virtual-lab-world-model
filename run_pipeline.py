@@ -106,6 +106,7 @@ def pipeline_for_template(
     judge_representation: str = "structured",
     semantics_action_templates: str | None = None,
     semantics_state_templates: str | None = None,
+    epistemic_diagnostics: bool = False,
 ) -> None:
     """Run all pipeline steps for a single MDP template file."""
     # Derive stem: "scale_mdp_template.json" → "scale"
@@ -172,6 +173,8 @@ def pipeline_for_template(
                 cmd_gen += ["--sample-size", str(programmatic_sample_size)]
             if exclude_noops:
                 cmd_gen.append("--exclude-noops")
+            if epistemic_diagnostics:
+                cmd_gen.append("--epistemic-diagnostics")
         run(
             cmd_gen,
             step_name=(
@@ -348,6 +351,8 @@ def main() -> None:
         help="Exclude no-op candidates in programmatic generation mode.",
     )
 
+    parser.add_argument("--epistemic-diagnostics", action="store_true",
+                        help="Request a criterion-level information sufficiency audit in programmatic mode.")
     parser.add_argument("--judge-representation", choices=["structured", "verbalized"],
                         default="structured", help="Programmatic judging representation")
     parser.add_argument("--semantics-action-templates", default=None,
@@ -375,6 +380,8 @@ def main() -> None:
         parser.error("--evaluate-ground-truth requires --generation-mode programmatic")
     if args.gt_allow_partial and not args.evaluate_ground_truth:
         parser.error("--gt-allow-partial requires --evaluate-ground-truth")
+    if args.epistemic_diagnostics and args.generation_mode != "programmatic":
+        parser.error("--epistemic-diagnostics applies only to --generation-mode programmatic")
     if args.delta and args.generation_mode != "llm":
         parser.error("--delta applies only to --generation-mode llm")
     if args.exclude_noops and args.generation_mode != "programmatic":
@@ -429,6 +436,8 @@ def main() -> None:
                 f"Semantics action templates: {args.semantics_action_templates or '(none)'}\n"
                 f"Semantics state templates: {args.semantics_state_templates or '(none)'}\n"
             )
+        if args.epistemic_diagnostics:
+            start_msg += "Epistemic diagnostics requested for new judgments\n"
         tee(start_msg, log)
 
         for template in templates:
@@ -451,6 +460,7 @@ def main() -> None:
                 judge_representation=args.judge_representation,
                 semantics_action_templates=args.semantics_action_templates,
                 semantics_state_templates=args.semantics_state_templates,
+                epistemic_diagnostics=args.epistemic_diagnostics,
             )
 
         finish_msg = (
